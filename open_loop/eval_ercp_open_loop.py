@@ -12,6 +12,9 @@ import time
 from pathlib import Path
 from typing import Any
 
+if __name__ == "__main__":
+    print("[bootstrap] Importing dependencies. On this environment this can take a few minutes...", flush=True)
+
 import hydra
 import numpy as np
 import pandas as pd
@@ -48,7 +51,8 @@ def parse_args() -> tuple[argparse.Namespace, list[str]]:
         default=None,
         help="Path to dataset_stats.json. Defaults to the run directory next to checkpoints/.",
     )
-    parser.add_argument("--episode-id", type=int, default=0, help="LeRobot episode index to evaluate.")
+    parser.add_argument("--episode-id", type=int, default=None, help="Single LeRobot episode index to evaluate (legacy).")
+    parser.add_argument("--episode-ids", type=int, nargs="+", default=None, help="Multiple episode indices to evaluate in one process.")
     parser.add_argument("--execution-horizon", type=int, default=32, help="Open-loop steps to take per prediction.")
     parser.add_argument("--num-inference-steps", type=int, default=10, help="Diffusion inference steps.")
     parser.add_argument("--max-steps", type=int, default=None, help="Optional maximum episode steps to evaluate.")
@@ -463,39 +467,23 @@ def save_metrics(path: Path, metrics: dict[str, Any]) -> None:
         json.dump(metrics, f, ensure_ascii=True, indent=2)
 
 
-def main() -> None:
-    args, hydra_overrides = parse_args()
-    os.chdir(REPO_ROOT)
-    setup_logging()
+def evaluate_single_episode(
+    args: argparse.Namespace,
+    episode_id: int,
+    cfg: Any,
+    data_cfg: Any,
+    model: Any,
+    root: Path,
+    info: dict[str, Any],
+    tasks: dict[int, str],
+    stats_path: Path,
+    checkpoint_path: Path,
+) -> dict[str, Any]:
+    """Run open-loop eval for one episode. Returns metrics dict."""
+    t_ep = time.perf_counter()
 
-    t_main = time.perf_counter()
-    checkpoint_path = resolve_path(args.checkpoint)
-    if not checkpoint_path.is_file():
-        raise FileNotFoundError(f"Checkpoint not found: {checkpoint_path}")
-    stats_path = infer_stats_path(checkpoint_path, args.stats)
-    output_dir = resolve_path(args.output_dir) if args.output_dir else default_output_dir(
-        checkpoint=checkpoint_path,
-        episode_id=args.episode_id,
-        execution_horizon=args.execution_horizon,
-        num_inference_steps=args.num_inference_steps,
-    )
-    output_dir.mkdir(parents=True, exist_ok=True)
-    configure_cache_dirs(output_dir)
-    misc.register_work_dir(output_dir)
-
-    print("[1/5] Loading Hydra config ...", flush=True)
-    t0 = time.perf_counter()
-    cfg = load_cfg(hydra_overrides)
-    data_cfg = data_config_node(cfg)
-    print(f"       done in {time.perf_counter() - t0:.1f}s", flush=True)
-
-    print("[2/5] Reading episode data ...", flush=True)
-    t0 = time.perf_counter()
-    root = configured_dataset_root(data_cfg)
-    info = read_info(root)
-    df = read_episode_dataframe(root, info, args.episode_id)
-    tasks = read_tasks(root)
-
+    # --- read episode data ---
+    df = read_episode_dataframe(root, info, episode_id)
     raw_state = np.stack(df["observation.state"].to_numpy()).astype(np.float32)
     raw_action = np.stack(df["action"].to_numpy()).astype(np.float32)
     episode_len = min(len(df), len(raw_state), len(raw_action))
@@ -503,13 +491,11 @@ def main() -> None:
     if args.max_steps is not None:
         max_steps = min(max_steps, int(args.max_steps))
     if max_steps <= 0:
-        raise ValueError(f"Episode {args.episode_id} has no evaluable transitions.")
-    print(f"       episode {args.episode_id}: {episode_len} frames, {max_steps} evaluable steps  ({time.perf_counter() - t0:.1f}s)", flush=True)
+        print(f"  [skip] episode {episode_id}: no evaluable transitions", flush=True)
+        return {}
+    print(f"  episode {episode_id}: {episode_len} frames, {max_steps} evaluable steps", flush=True)
 
-    ensure_matplotlib_available()
-
-    print("[3/5] Building episode reader (loading videos) ...", flush=True)
-    t0 = time.perf_counter()
+    # --- build reader ---
     reader = DirectEpisodeReader(
         data_cfg=data_cfg,
         stats_path=stats_path,
@@ -517,18 +503,20 @@ def main() -> None:
         info=info,
         df=df,
         tasks=tasks,
-        episode_id=args.episode_id,
+        episode_id=episode_id,
     )
-    print(f"       done in {time.perf_counter() - t0:.1f}s", flush=True)
 
-    print("[4/5] Building model ...", flush=True)
-    t0 = time.perf_counter()
-    model = build_model(cfg, checkpoint_path, args.device)
-    print(f"       model ready in {time.perf_counter() - t0:.1f}s", flush=True)
+    # --- output dir ---
+    output_dir = resolve_path(args.output_dir) if args.output_dir else default_output_dir(
+        checkpoint=checkpoint_path,
+        episode_id=episode_id,
+        execution_horizon=args.execution_horizon,
+        num_inference_steps=args.num_inference_steps,
+    )
+    output_dir.mkdir(parents=True, exist_ok=True)
 
-    print(f"[5/5] Running open-loop eval (horizon={args.execution_horizon}, steps={args.num_inference_steps}) ...", flush=True)
+    # --- run eval loop ---
     processor = reader.processor
-
     pred_actions: list[np.ndarray] = []
     gt_actions: list[np.ndarray] = []
     pred_states: list[np.ndarray] = []
@@ -579,12 +567,13 @@ def main() -> None:
         infer_times_ms.append(float(elapsed_ms))
 
         print(
-            f"chunk={chunk_idx:04d} step={current_step:06d} "
+            f"  chunk={chunk_idx:04d} step={current_step:06d} "
             f"take={steps_to_take:03d} infer_ms={elapsed_ms:.1f}"
         )
         current_step += steps_to_take
         chunk_idx += 1
 
+    # --- aggregate & save ---
     pred_action_arr = np.concatenate(pred_actions, axis=0)
     gt_action_arr = np.concatenate(gt_actions, axis=0)
     pred_state_arr = np.concatenate(pred_states, axis=0)
@@ -596,7 +585,7 @@ def main() -> None:
     metrics = {
         "checkpoint": str(checkpoint_path),
         "stats": str(stats_path),
-        "episode_id": int(args.episode_id),
+        "episode_id": int(episode_id),
         "evaluated_steps": int(pred_action_arr.shape[0]),
         "execution_horizon": int(args.execution_horizon),
         "num_inference_steps": int(args.num_inference_steps),
@@ -616,7 +605,7 @@ def main() -> None:
         pred=pred_action_arr,
         labels=action_labels,
         chunk_starts=chunk_starts_arr,
-        title=f"Episode {args.episode_id} Open-Loop Actions",
+        title=f"Episode {episode_id} Open-Loop Actions",
         ylabel_prefix="Action",
         save_path=output_dir / "actions.png",
     )
@@ -625,7 +614,7 @@ def main() -> None:
         pred=pred_state_arr,
         labels=state_labels,
         chunk_starts=chunk_starts_arr,
-        title=f"Episode {args.episode_id} Open-Loop State Rollout",
+        title=f"Episode {episode_id} Open-Loop State Rollout",
         ylabel_prefix="State",
         save_path=output_dir / "states.png",
     )
@@ -639,9 +628,100 @@ def main() -> None:
         chunk_starts=chunk_starts_arr,
         infer_times_ms=np.asarray(infer_times_ms, dtype=np.float32),
     )
-    print(f"Saved open-loop results to {output_dir}")
-    print(json.dumps(metrics, ensure_ascii=True, indent=2))
-    print(f"\nTotal wall time: {time.perf_counter() - t_main:.1f}s")
+    ep_wall = time.perf_counter() - t_ep
+    print(f"  Episode {episode_id} done in {ep_wall:.1f}s  action_l1={metrics['action_l1']:.4f}", flush=True)
+    return metrics
+
+
+def main() -> None:
+    args, hydra_overrides = parse_args()
+    os.chdir(REPO_ROOT)
+    setup_logging()
+
+    # --- resolve episode list ---
+    if args.episode_ids:
+        episode_ids = args.episode_ids
+    elif args.episode_id is not None:
+        episode_ids = [args.episode_id]
+    else:
+        episode_ids = [0]
+
+    t_main = time.perf_counter()
+    checkpoint_path = resolve_path(args.checkpoint)
+    if not checkpoint_path.is_file():
+        raise FileNotFoundError(f"Checkpoint not found: {checkpoint_path}")
+    stats_path = infer_stats_path(checkpoint_path, args.stats)
+
+    # --- one-time output dir for cache ---
+    first_output_dir = resolve_path(args.output_dir) if args.output_dir else default_output_dir(
+        checkpoint=checkpoint_path,
+        episode_id=episode_ids[0],
+        execution_horizon=args.execution_horizon,
+        num_inference_steps=args.num_inference_steps,
+    )
+    first_output_dir.mkdir(parents=True, exist_ok=True)
+    configure_cache_dirs(first_output_dir)
+    misc.register_work_dir(first_output_dir)
+
+    total = len(episode_ids)
+    print(f"=== Open-loop eval: {total} episode(s), checkpoint={checkpoint_path.name} ===", flush=True)
+
+    # --- one-time: config ---
+    print("[1/3] Loading Hydra config ...", flush=True)
+    t0 = time.perf_counter()
+    cfg = load_cfg(hydra_overrides)
+    data_cfg = data_config_node(cfg)
+    print(f"      done in {time.perf_counter() - t0:.1f}s", flush=True)
+
+    # --- one-time: dataset metadata ---
+    root = configured_dataset_root(data_cfg)
+    info = read_info(root)
+    tasks = read_tasks(root)
+    ensure_matplotlib_available()
+
+    # --- one-time: model ---
+    print("[2/3] Building model ...", flush=True)
+    t0 = time.perf_counter()
+    model = build_model(cfg, checkpoint_path, args.device)
+    print(f"      model ready in {time.perf_counter() - t0:.1f}s", flush=True)
+
+    # --- loop episodes ---
+    print(f"[3/3] Evaluating {total} episode(s) ...", flush=True)
+    all_metrics: list[dict[str, Any]] = []
+    fail_eps: list[int] = []
+
+    for idx, ep in enumerate(episode_ids):
+        print(f"\n--- Episode {ep} ({idx+1}/{total}) ---", flush=True)
+        try:
+            m = evaluate_single_episode(
+                args=args,
+                episode_id=ep,
+                cfg=cfg,
+                data_cfg=data_cfg,
+                model=model,
+                root=root,
+                info=info,
+                tasks=tasks,
+                stats_path=stats_path,
+                checkpoint_path=checkpoint_path,
+            )
+            if m:
+                all_metrics.append(m)
+        except Exception as exc:
+            print(f"  *** Episode {ep} FAILED: {exc}", flush=True)
+            fail_eps.append(ep)
+
+    # --- summary ---
+    wall = time.perf_counter() - t_main
+    print(f"\n{'='*50}", flush=True)
+    print(f"  Completed: {len(all_metrics)}/{total} episodes in {wall:.1f}s", flush=True)
+    if fail_eps:
+        print(f"  Failed: {fail_eps}", flush=True)
+    if all_metrics:
+        avg_l1 = np.mean([m["action_l1"] for m in all_metrics])
+        avg_l2 = np.mean([m["action_l2"] for m in all_metrics])
+        print(f"  Mean action_l1={avg_l1:.4f}  action_l2={avg_l2:.4f}", flush=True)
+    print(f"{'='*50}", flush=True)
 
 
 if __name__ == "__main__":

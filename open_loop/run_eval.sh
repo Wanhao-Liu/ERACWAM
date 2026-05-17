@@ -37,59 +37,29 @@ OUTPUT_DIR=""           # 留空=自动生成路径
 
 # ============================================================
 #  Below: launch logic — normally no need to edit
+#  单进程内循环：import + model 只加载一次，循环 eval 多个 episode
 # ============================================================
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(dirname "$SCRIPT_DIR")"
 cd "$REPO_ROOT"
 
-TOTAL=${#EPISODE_IDS[@]}
-echo "=== Batch eval: ${TOTAL} episodes ==="
+CMD=(
+    python -B open_loop/eval_ercp_open_loop.py
+    --checkpoint "$CHECKPOINT"
+    --episode-ids "${EPISODE_IDS[@]}"
+    --execution-horizon "$EXECUTION_HORIZON"
+    --num-inference-steps "$NUM_INFERENCE_STEPS"
+    --device "$DEVICE"
+    --rand-device "$RAND_DEVICE"
+    --seed "$SEED"
+    "task=${TASK}"
+)
 
-FAIL_COUNT=0
-FAIL_LIST=()
+[[ -n "$STATS" ]]      && CMD+=(--stats "$STATS")
+[[ -n "$MAX_STEPS" ]]   && CMD+=(--max-steps "$MAX_STEPS")
+[[ -n "$TILED" ]]       && CMD+=($TILED)
+[[ -n "$OUTPUT_DIR" ]]  && CMD+=(--output-dir "$OUTPUT_DIR")
 
-for i in "${!EPISODE_IDS[@]}"; do
-    EP=${EPISODE_IDS[$i]}
-    IDX=$((i + 1))
-    echo ""
-    echo "=========================================="
-    echo "  Episode ${EP}  (${IDX}/${TOTAL})"
-    echo "=========================================="
-
-    CMD=(
-        python open_loop/eval_ercp_open_loop.py
-        --checkpoint "$CHECKPOINT"
-        --episode-id "$EP"
-        --execution-horizon "$EXECUTION_HORIZON"
-        --num-inference-steps "$NUM_INFERENCE_STEPS"
-        --device "$DEVICE"
-        --rand-device "$RAND_DEVICE"
-        --seed "$SEED"
-        "task=${TASK}"
-    )
-
-    [[ -n "$STATS" ]]      && CMD+=(--stats "$STATS")
-    [[ -n "$MAX_STEPS" ]]   && CMD+=(--max-steps "$MAX_STEPS")
-    [[ -n "$TILED" ]]       && CMD+=($TILED)
-    [[ -n "$OUTPUT_DIR" ]]  && CMD+=(--output-dir "$OUTPUT_DIR")
-
-    echo ">>> ${CMD[*]}"
-    if "${CMD[@]}"; then
-        echo "--- Episode ${EP} done ---"
-    else
-        echo "*** Episode ${EP} FAILED (exit code $?) ***"
-        FAIL_COUNT=$((FAIL_COUNT + 1))
-        FAIL_LIST+=("$EP")
-    fi
-done
-
-echo ""
-echo "=========================================="
-echo "  Batch complete: ${TOTAL} episodes"
-if [[ $FAIL_COUNT -eq 0 ]]; then
-    echo "  All passed"
-else
-    echo "  Failed: ${FAIL_COUNT}  (episodes: ${FAIL_LIST[*]})"
-fi
-echo "=========================================="
+echo ">>> ${CMD[*]}"
+exec "${CMD[@]}"
