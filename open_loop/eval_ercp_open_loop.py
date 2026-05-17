@@ -142,19 +142,37 @@ def data_config_node(cfg: Any):
 
 def build_model(cfg: Any, checkpoint_path: Path, device: str):
     model_dtype = _mixed_precision_to_model_dtype(str(cfg.get("mixed_precision", "bf16")))
-    # Skip loading pretrained DiT/ActionDiT weights — checkpoint overwrites them entirely.
-    cfg.model.skip_dit_load_from_pretrain = True
-    model = instantiate(cfg.model, model_dtype=model_dtype, device=device)
-    # Load checkpoint to CPU first (sequential AFS IO), then apply to model already on GPU.
+    # Peek at checkpoint to detect LoRA vs full-weight format.
     print(f"Loading checkpoint ({checkpoint_path.stat().st_size / 1e9:.1f} GB) ...", flush=True)
     payload = torch.load(str(checkpoint_path), map_location="cpu", weights_only=False)
     print("Checkpoint loaded, applying weights ...", flush=True)
-    if "mot" in payload:
-        model.mot.load_state_dict(payload["mot"], strict=False)
-    elif "dit" in payload:
-        model.video_expert.load_state_dict(payload["dit"], strict=False)
+
+    is_lora = "lora" in payload
+
+    if is_lora:
+        # LoRA checkpoint: base weights come from pretrained init, adapter on top.
+        cfg.model.skip_dit_load_from_pretrain = False
+        model = instantiate(cfg.model, model_dtype=model_dtype, device=device)
+        from fastwam.models.wan22.lora import inject_lora_into_dit_blocks, load_lora_state_dict, merge_lora
+        lora_config = payload["lora_config"]
+        for expert_name, expert_cfg in lora_config.get("experts", {}).items():
+            if not expert_cfg.get("enabled", False):
+                continue
+            expert = model.mot.mixtures[expert_name]
+            inject_lora_into_dit_blocks(expert, expert_name, expert_cfg)
+        load_lora_state_dict(model.mot, payload["lora"])
+        merge_lora(model.mot)
     else:
-        raise ValueError(f"Checkpoint missing both `mot` and `dit` keys: {checkpoint_path}")
+        # Full-weight checkpoint: skip pretrained init, overwrite entirely.
+        cfg.model.skip_dit_load_from_pretrain = True
+        model = instantiate(cfg.model, model_dtype=model_dtype, device=device)
+        if "mot" in payload:
+            model.mot.load_state_dict(payload["mot"], strict=False)
+        elif "dit" in payload:
+            model.video_expert.load_state_dict(payload["dit"], strict=False)
+        else:
+            raise ValueError(f"Checkpoint missing both `mot` and `dit` keys: {checkpoint_path}")
+
     if model.proprio_encoder is not None and "proprio_encoder" in payload:
         model.proprio_encoder.load_state_dict(payload["proprio_encoder"], strict=True)
     del payload

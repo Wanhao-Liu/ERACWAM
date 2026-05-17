@@ -1,0 +1,68 @@
+# @package _global_
+
+defaults:
+  - override /data: ercp_2cam
+  - override /model: fastwam_idm
+  - _self_
+
+# dataloading
+batch_size: 16
+num_workers: 4
+
+data:
+  train:
+    pretrained_norm_stats: ./runs/ercp_idm_2cam224_1e-4/2026-05-16_17-34-51/dataset_stats.json
+  val:
+    pretrained_norm_stats: ./runs/ercp_idm_2cam224_1e-4/2026-05-16_17-34-51/dataset_stats.json
+
+model:
+  mot_checkpoint_mixed_attn: true
+  skip_dit_load_from_pretrain: false
+
+lora:
+  enabled: true
+  experts:
+    video:
+      enabled: true
+      rank: 16
+      alpha: 16
+      dropout: 0.05
+      target_modules:
+        - self_attn.q
+        - self_attn.k
+        - self_attn.v
+        - self_attn.o
+        - cross_attn.q
+        - cross_attn.k
+        - cross_attn.v
+        - cross_attn.o
+    action:
+      enabled: true
+      rank: 32
+      alpha: 32
+      dropout: 0.05
+      target_modules:
+        - self_attn.q
+        - self_attn.k
+        - self_attn.v
+        - self_attn.o
+        - cross_attn.q
+        - cross_attn.k
+        - cross_attn.v
+        - cross_attn.o
+        - ffn.0
+        - ffn.2
+
+# scheduler
+lr_scheduler_type: "cosine"
+learning_rate: 1.5e-4
+num_epochs: 1
+max_steps: 8000
+log_every: 10
+save_every: 2000
+eval_every: 200
+
+# training
+gradient_accumulation_steps: 1
+weight_decay: 0.0
+resume: null

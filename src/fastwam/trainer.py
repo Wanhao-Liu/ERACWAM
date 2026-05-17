@@ -79,10 +79,32 @@ class Wan22Trainer:
         if self.val_dataset is not None:
             self._assert_dataset_length_consistent(self.val_dataset, "val_dataset")
 
+        # LoRA injection (must happen before freeze / optimizer / deepspeed prepare).
+        lora_cfg = cfg.get("lora", {})
+        self.lora_enabled = bool(lora_cfg.get("enabled", False))
+        if self.lora_enabled:
+            from .models.wan22.lora import inject_lora_into_dit_blocks, freeze_base_enable_lora
+            mot = self.model.dit  # model.dit == model.mot
+            experts_cfg = lora_cfg.get("experts", {})
+            total_injected = 0
+            for expert_name, expert_cfg in experts_cfg.items():
+                if not expert_cfg.get("enabled", False):
+                    continue
+                expert = mot.mixtures[expert_name]
+                _, count = inject_lora_into_dit_blocks(expert, expert_name, expert_cfg)
+                expected = len(expert.blocks) * len(expert_cfg["target_modules"])
+                assert count == expected, (
+                    f"{expert_name} expected {expected} LoRA injections, got {count}"
+                )
+                total_injected += count
+            logger.info("Total LoRA injections: %d", total_injected)
+            lora_trainable = freeze_base_enable_lora(mot)
+            logger.info("LoRA trainable params in MoT: %d (%.2fM)", lora_trainable, lora_trainable / 1e6)
+
         # Freeze non-trainable modules before optimizer/deepspeed initialization.
         # This keeps DiT (+ optional proprio encoder) as trainable when ZeRO builds optimizer state.
-        self._apply_dit_only_train_mode(self.model)
-        trainable_params = list(self.model.dit.parameters())
+        self._apply_dit_only_train_mode(self.model, lora_enabled=self.lora_enabled)
+        trainable_params = [p for p in self.model.dit.parameters() if p.requires_grad]
         proprio_encoder = getattr(self.model, "proprio_encoder", None)
         if proprio_encoder is not None:
             trainable_params.extend(list(proprio_encoder.parameters()))
@@ -281,14 +303,19 @@ class Wan22Trainer:
         # Match DiffSynth's freeze_except("dit"): only DiT stays trainable/in-train-mode.
         logger.info("Setting DiT to train mode and freezing other model components.")
         model = self.accelerator.unwrap_model(self.model)
-        self._apply_dit_only_train_mode(model)
+        self._apply_dit_only_train_mode(model, lora_enabled=self.lora_enabled)
 
     @staticmethod
-    def _apply_dit_only_train_mode(model):
+    def _apply_dit_only_train_mode(model, lora_enabled: bool = False):
         model.eval()
         model.requires_grad_(False)
         model.dit.train()
-        model.dit.requires_grad_(True)
+        if lora_enabled:
+            for name, param in model.dit.named_parameters():
+                if "lora_A" in name or "lora_B" in name:
+                    param.requires_grad_(True)
+        else:
+            model.dit.requires_grad_(True)
         proprio_encoder = getattr(model, "proprio_encoder", None)
         if proprio_encoder is not None:
             proprio_encoder.train()
@@ -566,8 +593,22 @@ class Wan22Trainer:
 
     def _save_weights_checkpoint(self, step_tag: str):
         model = self.accelerator.unwrap_model(self.model)
-        ckpt_path = os.path.join(self.weights_dir, f"{step_tag}.pt")
-        model.save_checkpoint(ckpt_path, optimizer=None, step=self.global_step)
+        if self.lora_enabled:
+            from .models.wan22.lora import collect_lora_state_dict
+            from omegaconf import OmegaConf
+            ckpt_path = os.path.join(self.weights_dir, f"{step_tag}_lora.pt")
+            payload = {
+                "lora": collect_lora_state_dict(model.mot),
+                "lora_config": OmegaConf.to_container(self.cfg.lora, resolve=True),
+                "step": self.global_step,
+                "torch_dtype": str(model.torch_dtype),
+            }
+            if model.proprio_encoder is not None:
+                payload["proprio_encoder"] = model.proprio_encoder.state_dict()
+            torch.save(payload, ckpt_path)
+        else:
+            ckpt_path = os.path.join(self.weights_dir, f"{step_tag}.pt")
+            model.save_checkpoint(ckpt_path, optimizer=None, step=self.global_step)
         return ckpt_path
 
     def _save_trainer_state(self, state_path: str):
@@ -675,7 +716,9 @@ class Wan22Trainer:
                 self.accelerator.backward(loss)
 
                 if self.accelerator.sync_gradients:
-                    grad_norm = self.accelerator.clip_grad_norm_(self.model.parameters(), self.max_grad_norm)
+                    grad_norm = self.accelerator.clip_grad_norm_(
+                        [p for p in self.model.parameters() if p.requires_grad], self.max_grad_norm
+                    )
                     self.optimizer.step()
                     if not self.accelerator.optimizer_step_was_skipped:
                         self.scheduler.step()
