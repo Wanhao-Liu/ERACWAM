@@ -26,6 +26,7 @@ train:
   val_set_proportion: 0.05
   is_training_set: true
   pretrained_norm_stats: null
+  episode_ids: null
   skip_padding_as_possible: false
   concat_multi_camera: "horizontal"
   processor:
@@ -85,6 +86,7 @@ val:
   val_set_proportion: 0.05
   is_training_set: false
   pretrained_norm_stats: null
+  episode_ids: null
   skip_padding_as_possible: false
   concat_multi_camera: "horizontal"
   processor:

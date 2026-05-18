@@ -6,12 +6,12 @@ set -euo pipefail
 # ============================================================
 
 # --- Checkpoint ---
-CHECKPOINT="runs/ercp_idm_2cam224_1e-4_lora_qq/2026-05-18_08-44-09/checkpoints/weights/step_006000_lora.pt"
+CHECKPOINT="runs/ercp_idm_2cam224_1e-4_lora_qq_overfit/2026-05-18_12-16-10/checkpoints/weights/step_001000_lora.pt"
 # STATS 留空则自动推断（checkpoint 同级 run 目录下的 dataset_stats.json）
 STATS=""
 
 # --- Task config (hydra override) ---
-TASK="ercp_idm_2cam224_1e-4_lora_qq"  # 任务名，通常与 checkpoint 路径中的 run 目录同名
+TASK="ercp_idm_2cam224_1e-4_lora_qq_overfit"  # 任务名，通常与 checkpoint 路径中的 run 目录同名
 
 # --- Episodes to evaluate ---
 # 支持多种写法:
