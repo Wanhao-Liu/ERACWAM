@@ -39,7 +39,9 @@ train:
     action_state_transforms: null
     use_stepwise_action_norm: False
     norm_default_mode: min/max
-    norm_exception_mode: null
+    norm_exception_mode:
+      action:
+        default: q01/q99
 
     action_state_merger:
       _target_: fastwam.datasets.lerobot.transforms.action_state_merger.ConcatLeftAlign
@@ -96,7 +98,9 @@ val:
     action_state_transforms: null
     use_stepwise_action_norm: False
     norm_default_mode: min/max
-    norm_exception_mode: null
+    norm_exception_mode:
+      action:
+        default: q01/q99
 
     action_state_merger:
       _target_: fastwam.datasets.lerobot.transforms.action_state_merger.ConcatLeftAlign

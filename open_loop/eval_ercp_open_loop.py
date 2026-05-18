@@ -161,6 +161,21 @@ def build_model(cfg: Any, checkpoint_path: Path, device: str):
             expert = model.mot.mixtures[expert_name]
             inject_lora_into_dit_blocks(expert, expert_name, expert_cfg)
         load_lora_state_dict(model.mot, payload["lora"])
+        # Restore non-backbone params (e.g. ActionDiT action_encoder/head) that
+        # are randomly initialised and not part of the pretrained backbone.
+        if "non_backbone" in payload:
+            nb = payload["non_backbone"]
+            mot_sd = model.mot.state_dict()
+            for key, value in nb.items():
+                if key in mot_sd:
+                    mot_sd[key] = value.to(device=mot_sd[key].device, dtype=mot_sd[key].dtype)
+                else:
+                    print(f"WARNING: non_backbone key '{key}' not found in MoT state dict, skipping.")
+            model.mot.load_state_dict(mot_sd, strict=False)
+            print(f"Restored {len(nb)} non-backbone params from checkpoint.")
+        else:
+            print("WARNING: LoRA checkpoint missing 'non_backbone' key — "
+                  "ActionDiT action_encoder/head will be random (likely incorrect).")
         merge_lora(model.mot)
     else:
         # Full-weight checkpoint: skip pretrained init, overwrite entirely.
@@ -597,6 +612,8 @@ def evaluate_single_episode(
     pred_state_arr = np.concatenate(pred_states, axis=0)
     gt_state_arr = np.concatenate(gt_states, axis=0)
     chunk_starts_arr = np.asarray(chunk_starts, dtype=np.int64)
+    pred_state_cont_arr = raw_state[0][None, :] + np.cumsum(pred_action_arr, axis=0)
+    gt_state_cont_arr = raw_state[1 : 1 + pred_action_arr.shape[0]]
 
     action_diff = pred_action_arr - gt_action_arr
     state_diff = pred_state_arr - gt_state_arr
@@ -636,6 +653,15 @@ def evaluate_single_episode(
         ylabel_prefix="State",
         save_path=output_dir / "states.png",
     )
+    plot_series(
+        gt=gt_state_cont_arr,
+        pred=pred_state_cont_arr,
+        labels=state_labels,
+        chunk_starts=np.array([], dtype=np.int64),
+        title=f"Episode {episode_id} Continuous State Rollout",
+        ylabel_prefix="State",
+        save_path=output_dir / "continuous_states.png",
+    )
     save_metrics(output_dir / "metrics.json", metrics)
     np.savez_compressed(
         output_dir / "predictions.npz",
@@ -643,6 +669,8 @@ def evaluate_single_episode(
         gt_action=gt_action_arr,
         pred_state=pred_state_arr,
         gt_state=gt_state_arr,
+        pred_state_continuous=pred_state_cont_arr,
+        gt_state_continuous=gt_state_cont_arr,
         chunk_starts=chunk_starts_arr,
         infer_times_ms=np.asarray(infer_times_ms, dtype=np.float32),
     )

@@ -118,6 +118,27 @@ def collect_lora_state_dict(mot: nn.Module) -> dict[str, torch.Tensor]:
     }
 
 
+def collect_non_backbone_state_dict(mot: nn.Module) -> dict[str, torch.Tensor]:
+    """Extract parameters that are NOT loaded from pretrained backbones.
+
+    For ActionDiT, this captures ``action_encoder`` and ``head`` which are
+    randomly initialised during model construction and must be persisted in
+    LoRA checkpoints so that evaluation can restore them exactly.
+    """
+    from .action_dit import ActionDiT
+
+    result: dict[str, torch.Tensor] = {}
+    for expert_name, expert in mot.mixtures.items():
+        if isinstance(expert, ActionDiT):
+            sd = expert.state_dict()
+            all_keys = set(sd.keys())
+            backbone_keys = ActionDiT.backbone_key_set(all_keys)
+            for key in sorted(all_keys - backbone_keys):
+                full_key = f"mixtures.{expert_name}.{key}"
+                result[full_key] = sd[key].detach().cpu()
+    return result
+
+
 def load_lora_state_dict(mot: nn.Module, lora_state: dict[str, torch.Tensor], strict: bool = True) -> None:
     """Load LoRA adapter weights into an already-injected MoT."""
     current = mot.state_dict()
@@ -147,15 +168,35 @@ def load_lora_state_dict(mot: nn.Module, lora_state: dict[str, torch.Tensor], st
 
 
 def freeze_base_enable_lora(mot: nn.Module) -> int:
-    """Freeze all parameters, then enable only lora_A/lora_B. Returns trainable param count."""
+    """Freeze all parameters, then enable LoRA adapters and non-backbone params.
+
+    Non-backbone parameters (e.g. ``action_encoder``, ``head``) are randomly
+    initialised and not part of the pretrained backbone — they must remain
+    trainable so the model can learn proper input/output projections.
+
+    Returns trainable param count.
+    """
+    from .action_dit import ActionDiT
+
+    # Collect names of non-backbone params that should stay trainable.
+    non_backbone_names: set[str] = set()
+    for expert_name, expert in mot.mixtures.items():
+        if isinstance(expert, ActionDiT):
+            all_keys = set(expert.state_dict().keys())
+            backbone_keys = ActionDiT.backbone_key_set(all_keys)
+            for key in all_keys - backbone_keys:
+                non_backbone_names.add(f"mixtures.{expert_name}.{key}")
+
     mot.requires_grad_(False)
     trainable = 0
     for name, param in mot.named_parameters():
-        if "lora_A" in name or "lora_B" in name:
+        if "lora_A" in name or "lora_B" in name or name in non_backbone_names:
             param.requires_grad_(True)
             trainable += param.numel()
-    logger.info("LoRA freeze: %d trainable params (%.2fM) out of %d total.",
-                trainable, trainable / 1e6, sum(p.numel() for p in mot.parameters()))
+    logger.info("LoRA freeze: %d trainable params (%.2fM) out of %d total. "
+                "Non-backbone trainable: %s",
+                trainable, trainable / 1e6, sum(p.numel() for p in mot.parameters()),
+                sorted(non_backbone_names) if non_backbone_names else "none")
     return trainable
 
 

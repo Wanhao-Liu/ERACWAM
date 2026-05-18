@@ -6,12 +6,12 @@ set -euo pipefail
 # ============================================================
 
 # --- Checkpoint ---
-CHECKPOINT="runs/ercp_idm_2cam224_1e-4_lora/2026-05-17_10-09-56/checkpoints/weights/step_004000_lora.pt"
+CHECKPOINT="runs/ercp_idm_2cam224_1e-4_lora_qq/2026-05-18_08-44-09/checkpoints/weights/step_006000_lora.pt"
 # STATS 留空则自动推断（checkpoint 同级 run 目录下的 dataset_stats.json）
 STATS=""
 
 # --- Task config (hydra override) ---
-TASK="ercp_idm_2cam224_1e-4_lora"
+TASK="ercp_idm_2cam224_1e-4_lora_qq"  # 任务名，通常与 checkpoint 路径中的 run 目录同名
 
 # --- Episodes to evaluate ---
 # 支持多种写法:
@@ -22,7 +22,7 @@ TASK="ercp_idm_2cam224_1e-4_lora"
 EPISODE_IDS=(14)
 
 # --- Inference settings ---
-EXECUTION_HORIZON=4    # open-loop 每次预测执行多少步
+EXECUTION_HORIZON=10    # open-loop 每次预测执行多少步
 NUM_INFERENCE_STEPS=10  # diffusion 去噪步数
 MAX_STEPS=""            # 留空=整集, 填数字=只跑前N步 (调试时设小值如 64)
 

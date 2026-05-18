@@ -311,9 +311,8 @@ class Wan22Trainer:
         model.requires_grad_(False)
         model.dit.train()
         if lora_enabled:
-            for name, param in model.dit.named_parameters():
-                if "lora_A" in name or "lora_B" in name:
-                    param.requires_grad_(True)
+            from .models.wan22.lora import freeze_base_enable_lora
+            freeze_base_enable_lora(model.dit)
         else:
             model.dit.requires_grad_(True)
         proprio_encoder = getattr(model, "proprio_encoder", None)
@@ -594,11 +593,12 @@ class Wan22Trainer:
     def _save_weights_checkpoint(self, step_tag: str):
         model = self.accelerator.unwrap_model(self.model)
         if self.lora_enabled:
-            from .models.wan22.lora import collect_lora_state_dict
+            from .models.wan22.lora import collect_lora_state_dict, collect_non_backbone_state_dict
             from omegaconf import OmegaConf
             ckpt_path = os.path.join(self.weights_dir, f"{step_tag}_lora.pt")
             payload = {
                 "lora": collect_lora_state_dict(model.mot),
+                "non_backbone": collect_non_backbone_state_dict(model.mot),
                 "lora_config": OmegaConf.to_container(self.cfg.lora, resolve=True),
                 "step": self.global_step,
                 "torch_dtype": str(model.torch_dtype),
