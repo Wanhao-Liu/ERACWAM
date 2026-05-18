@@ -86,6 +86,7 @@ def create_fastwam(
     video_scheduler=None,
     action_scheduler=None,
     loss=None,
+    action_loss_weighting=None,
     mot_checkpoint_mixed_attn: bool = True,
     redirect_common_files: bool = True,
     model_dtype: torch.dtype = torch.bfloat16,
@@ -133,6 +134,15 @@ def create_fastwam(
     if not isinstance(loss, dict):
         raise ValueError(f"`loss` must be dict-like, got {type(loss)}")
 
+    if isinstance(action_loss_weighting, DictConfig):
+        action_loss_weighting = OmegaConf.to_container(action_loss_weighting, resolve=True)
+    if action_loss_weighting is None:
+        action_loss_weighting = {}
+    if not isinstance(action_loss_weighting, dict):
+        raise ValueError(
+            f"`action_loss_weighting` must be dict-like, got {type(action_loss_weighting)}"
+        )
+
     return FastWAM.from_wan22_pretrained(
         device=device,
         torch_dtype=model_dtype,
@@ -155,6 +165,7 @@ def create_fastwam(
         action_num_train_timesteps=int(action_scheduler["num_train_timesteps"]),
         loss_lambda_video=float(loss.get("lambda_video", 1.0)),
         loss_lambda_action=float(loss.get("lambda_action", 1.0)),
+        action_loss_weighting=action_loss_weighting,
     )
 
 
@@ -171,6 +182,7 @@ def create_fastwam_joint(
     video_scheduler=None,
     action_scheduler=None,
     loss=None,
+    action_loss_weighting=None,
     mot_checkpoint_mixed_attn: bool = True,
     redirect_common_files: bool = True,
     model_dtype: torch.dtype = torch.bfloat16,
@@ -218,6 +230,15 @@ def create_fastwam_joint(
     if not isinstance(loss, dict):
         raise ValueError(f"`loss` must be dict-like, got {type(loss)}")
 
+    if isinstance(action_loss_weighting, DictConfig):
+        action_loss_weighting = OmegaConf.to_container(action_loss_weighting, resolve=True)
+    if action_loss_weighting is None:
+        action_loss_weighting = {}
+    if not isinstance(action_loss_weighting, dict):
+        raise ValueError(
+            f"`action_loss_weighting` must be dict-like, got {type(action_loss_weighting)}"
+        )
+
     return FastWAMJoint.from_wan22_pretrained(
         device=device,
         torch_dtype=model_dtype,
@@ -240,6 +261,7 @@ def create_fastwam_joint(
         action_num_train_timesteps=int(action_scheduler["num_train_timesteps"]),
         loss_lambda_video=float(loss.get("lambda_video", 1.0)),
         loss_lambda_action=float(loss.get("lambda_action", 1.0)),
+        action_loss_weighting=action_loss_weighting,
     )
 
 
@@ -256,6 +278,7 @@ def create_fastwam_idm(
     video_scheduler=None,
     action_scheduler=None,
     loss=None,
+    action_loss_weighting=None,
     mot_checkpoint_mixed_attn: bool = True,
     redirect_common_files: bool = True,
     model_dtype: torch.dtype = torch.bfloat16,
@@ -305,6 +328,15 @@ def create_fastwam_idm(
     if not isinstance(loss, dict):
         raise ValueError(f"`loss` must be dict-like, got {type(loss)}")
 
+    if isinstance(action_loss_weighting, DictConfig):
+        action_loss_weighting = OmegaConf.to_container(action_loss_weighting, resolve=True)
+    if action_loss_weighting is None:
+        action_loss_weighting = {}
+    if not isinstance(action_loss_weighting, dict):
+        raise ValueError(
+            f"`action_loss_weighting` must be dict-like, got {type(action_loss_weighting)}"
+        )
+
     return FastWAMIDM.from_wan22_pretrained(
         device=device,
         torch_dtype=model_dtype,
@@ -327,6 +359,7 @@ def create_fastwam_idm(
         action_num_train_timesteps=int(action_scheduler["num_train_timesteps"]),
         loss_lambda_video=float(loss.get("lambda_video", 1.0)),
         loss_lambda_action=float(loss.get("lambda_action", 1.0)),
+        action_loss_weighting=action_loss_weighting,
     )
 
 

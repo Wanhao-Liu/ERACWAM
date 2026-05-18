@@ -11,16 +11,23 @@ num_workers: 4
 data:
   train:
     pretrained_norm_stats: ./runs/ercp_idm_2cam224_1e-4/2026-05-16_17-34-51/dataset_stats.json
-    episode_ids: [65, 284, 249, 293, 162, 171, 296, 292, 299, 297]
+    episode_ids: [14, 27, 32, 56, 78, 121, 222, 254, 277, 287]
     val_set_proportion: 0.0
   val:
     pretrained_norm_stats: ./runs/ercp_idm_2cam224_1e-4/2026-05-16_17-34-51/dataset_stats.json
-    episode_ids: [65, 284, 249, 293, 162, 171, 296, 292, 299, 297]
+    episode_ids: [14, 27, 32, 56, 78, 121, 222, 254, 277, 287]
     val_set_proportion: 0.0
 
 model:
   mot_checkpoint_mixed_attn: true
   skip_dit_load_from_pretrain: false
+
+action_loss_weighting:
+  enabled: true
+  mode: motion_magnitude
+  motion_weight_min: 0.1
+  detach_weight: true
+  normalize_per_sample: true
 
 lora:
   enabled: true

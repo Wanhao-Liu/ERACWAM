@@ -19,6 +19,13 @@ model:
   mot_checkpoint_mixed_attn: true
   skip_dit_load_from_pretrain: false
 
+action_loss_weighting:
+  enabled: true
+  mode: motion_magnitude
+  motion_weight_min: 0.1
+  detach_weight: true
+  normalize_per_sample: true
+
 lora:
   enabled: true
   experts:

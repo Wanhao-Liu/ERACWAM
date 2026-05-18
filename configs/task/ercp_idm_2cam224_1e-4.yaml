@@ -12,6 +12,13 @@ num_workers: 4
 model:
   mot_checkpoint_mixed_attn: true
 
+action_loss_weighting:
+  enabled: true
+  mode: motion_magnitude
+  motion_weight_min: 0.1
+  detach_weight: true
+  normalize_per_sample: true
+
 # scheduler
 lr_scheduler_type: "cosine"
 learning_rate: 1e-4

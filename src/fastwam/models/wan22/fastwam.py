@@ -15,6 +15,49 @@ from .schedulers.scheduler_continuous import WanContinuousFlowMatchScheduler
 logger = get_logger(__name__)
 
 
+def build_action_loss_weights(
+    action: torch.Tensor,
+    action_is_pad: Optional[torch.Tensor],
+    weighting_cfg: Optional[dict[str, Any]],
+) -> torch.Tensor:
+    if action.ndim != 3:
+        raise ValueError(f"`action` must be [B, T, D], got shape {tuple(action.shape)}")
+
+    batch_size, horizon, _ = action.shape
+    device = action.device
+    dtype = action.dtype
+
+    if action_is_pad is not None:
+        if action_is_pad.ndim != 2 or action_is_pad.shape != (batch_size, horizon):
+            raise ValueError(
+                "`action_is_pad` shape mismatch: "
+                f"expected ({batch_size}, {horizon}), got {tuple(action_is_pad.shape)}"
+            )
+        valid = (~action_is_pad).to(device=device, dtype=dtype)
+    else:
+        valid = torch.ones((batch_size, horizon), device=device, dtype=dtype)
+
+    cfg = weighting_cfg or {}
+    if not bool(cfg.get("enabled", False)):
+        denom = valid.sum(dim=1, keepdim=True).clamp(min=1.0)
+        return valid / denom
+
+    mode = str(cfg.get("mode", "motion_magnitude"))
+    if mode != "motion_magnitude":
+        raise ValueError(f"Unsupported action loss weighting mode: {mode}")
+
+    motion_weight_min = float(cfg.get("motion_weight_min", 0.1))
+    weights = action.norm(dim=2).clamp(min=motion_weight_min)
+    if bool(cfg.get("detach_weight", True)):
+        weights = weights.detach()
+
+    weights = weights * valid
+    if bool(cfg.get("normalize_per_sample", True)):
+        denom = weights.sum(dim=1, keepdim=True).clamp(min=1e-12)
+        return weights / denom
+    return weights
+
+
 class FastWAM(torch.nn.Module):
     """MoT world model with video/action experts."""
 
@@ -38,6 +81,7 @@ class FastWAM(torch.nn.Module):
         action_num_train_timesteps: int = 1000,
         loss_lambda_video: float = 1.0,
         loss_lambda_action: float = 1.0,
+        action_loss_weighting: dict[str, Any] | None = None,
     ):
         super().__init__()
         self.video_expert = video_expert
@@ -84,6 +128,7 @@ class FastWAM(torch.nn.Module):
         self.torch_dtype = torch_dtype
         self.loss_lambda_video = float(loss_lambda_video)
         self.loss_lambda_action = float(loss_lambda_action)
+        self.action_loss_weighting = {} if action_loss_weighting is None else dict(action_loss_weighting)
 
         self.to(self.device)
 
@@ -111,6 +156,7 @@ class FastWAM(torch.nn.Module):
         action_num_train_timesteps: int = 1000,
         loss_lambda_video: float = 1.0,
         loss_lambda_action: float = 1.0,
+        action_loss_weighting: dict[str, Any] | None = None,
     ):
         if video_dit_config is None:
             raise ValueError("`video_dit_config` is required for FastWAM.from_wan22_pretrained().")
@@ -168,6 +214,7 @@ class FastWAM(torch.nn.Module):
             action_num_train_timesteps=action_num_train_timesteps,
             loss_lambda_video=loss_lambda_video,
             loss_lambda_action=loss_lambda_action,
+            action_loss_weighting=action_loss_weighting,
         )
         model.model_paths = {
             "video_dit": components.dit_path,
@@ -548,12 +595,12 @@ class FastWAM(torch.nn.Module):
         loss_video = (loss_video_per_sample * video_weight).mean()
 
         action_loss_token = F.mse_loss(pred_action.float(), target_action.float(), reduction="none").mean(dim=2) # [B, T]
-        if action_is_pad is not None:
-            valid = (~action_is_pad).to(device=action_loss_token.device, dtype=action_loss_token.dtype)
-            valid_sum = valid.sum(dim=1).clamp(min=1.0)
-            action_loss_per_sample = (action_loss_token * valid).sum(dim=1) / valid_sum
-        else:
-            action_loss_per_sample = action_loss_token.mean(dim=1)
+        action_weights = build_action_loss_weights(
+            action=action,
+            action_is_pad=action_is_pad,
+            weighting_cfg=self.action_loss_weighting,
+        ).to(device=action_loss_token.device, dtype=action_loss_token.dtype)
+        action_loss_per_sample = (action_loss_token * action_weights).sum(dim=1)
 
         action_weight = self.train_action_scheduler.training_weight(timestep_action).to(
             action_loss_per_sample.device, dtype=action_loss_per_sample.dtype
@@ -565,6 +612,16 @@ class FastWAM(torch.nn.Module):
             "loss_video": self.loss_lambda_video * float(loss_video.detach().item()),
             "loss_action": self.loss_lambda_action * float(loss_action.detach().item()),
         }
+        if bool(self.action_loss_weighting.get("enabled", False)):
+            motion_mag = action.norm(dim=2)
+            motion_weights = build_action_loss_weights(
+                action=action,
+                action_is_pad=action_is_pad,
+                weighting_cfg=self.action_loss_weighting,
+            )
+            loss_dict["motion_mag_mean"] = float(motion_mag.mean().detach().item())
+            loss_dict["motion_weight_mean"] = float(motion_weights.mean().detach().item())
+            loss_dict["motion_weight_max"] = float(motion_weights.max().detach().item())
         return loss_total, loss_dict
 
     @torch.no_grad()

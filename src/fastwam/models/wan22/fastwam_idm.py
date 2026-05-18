@@ -5,6 +5,7 @@ import torch.nn.functional as F
 
 from fastwam.utils.logging_config import get_logger
 
+from .fastwam import build_action_loss_weights
 from .fastwam_joint import FastWAMJoint
 
 logger = get_logger(__name__)
@@ -207,12 +208,12 @@ class FastWAMIDM(FastWAMJoint):
         loss_video = (loss_video_per_sample * video_weight).mean()
 
         action_loss_token = F.mse_loss(pred_action.float(), target_action.float(), reduction="none").mean(dim=2)
-        if action_is_pad is not None:
-            valid = (~action_is_pad).to(device=action_loss_token.device, dtype=action_loss_token.dtype)
-            valid_sum = valid.sum(dim=1).clamp(min=1.0)
-            action_loss_per_sample = (action_loss_token * valid).sum(dim=1) / valid_sum
-        else:
-            action_loss_per_sample = action_loss_token.mean(dim=1)
+        action_weights = build_action_loss_weights(
+            action=action,
+            action_is_pad=action_is_pad,
+            weighting_cfg=self.action_loss_weighting,
+        ).to(device=action_loss_token.device, dtype=action_loss_token.dtype)
+        action_loss_per_sample = (action_loss_token * action_weights).sum(dim=1)
 
         action_weight = self.train_action_scheduler.training_weight(timestep_action).to(
             action_loss_per_sample.device, dtype=action_loss_per_sample.dtype
@@ -224,6 +225,16 @@ class FastWAMIDM(FastWAMJoint):
             "loss_video": self.loss_lambda_video * float(loss_video.detach().item()),
             "loss_action": self.loss_lambda_action * float(loss_action.detach().item()),
         }
+        if bool(self.action_loss_weighting.get("enabled", False)):
+            motion_mag = action.norm(dim=2)
+            motion_weights = build_action_loss_weights(
+                action=action,
+                action_is_pad=action_is_pad,
+                weighting_cfg=self.action_loss_weighting,
+            )
+            loss_dict["motion_mag_mean"] = float(motion_mag.mean().detach().item())
+            loss_dict["motion_weight_mean"] = float(motion_weights.mean().detach().item())
+            loss_dict["motion_weight_max"] = float(motion_weights.max().detach().item())
         return loss_total, loss_dict
 
     @torch.no_grad()

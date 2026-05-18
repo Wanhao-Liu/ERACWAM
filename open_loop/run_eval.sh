@@ -6,7 +6,7 @@ set -euo pipefail
 # ============================================================
 
 # --- Checkpoint ---
-CHECKPOINT="runs/ercp_idm_2cam224_1e-4_lora_qq_overfit/2026-05-18_12-16-10/checkpoints/weights/step_001000_lora.pt"
+CHECKPOINT="runs/ercp_idm_2cam224_1e-4_lora_qq_overfit/2026-05-18_14-43-28/checkpoints/weights/step_001000_lora.pt"
 # STATS 留空则自动推断（checkpoint 同级 run 目录下的 dataset_stats.json）
 STATS=""
 
