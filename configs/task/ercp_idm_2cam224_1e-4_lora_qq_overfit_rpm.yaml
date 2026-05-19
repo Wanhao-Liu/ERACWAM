@@ -1,0 +1,74 @@
+# @package _global_
+
+defaults:
+  - override /data: ercp_2cam_rpm
+  - override /model: fastwam_idm
+  - _self_
+
+batch_size: 16
+num_workers: 3
+
+data:
+  train:
+    episode_ids: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
+    val_set_proportion: 0.0
+  val:
+    episode_ids: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
+    val_set_proportion: 0.0
+
+model:
+  mot_checkpoint_mixed_attn: true
+  skip_dit_load_from_pretrain: false
+
+action_loss_weighting:
+  enabled: false
+  mode: motion_magnitude
+  motion_weight_min: 0.1
+  detach_weight: true
+  normalize_per_sample: true
+
+lora:
+  enabled: true
+  experts:
+    video:
+      enabled: true
+      rank: 16
+      alpha: 16
+      dropout: 0.0
+      target_modules:
+        - self_attn.q
+        - self_attn.k
+        - self_attn.v
+        - self_attn.o
+        - cross_attn.q
+        - cross_attn.k
+        - cross_attn.v
+        - cross_attn.o
+    action:
+      enabled: true
+      rank: 64
+      alpha: 64
+      dropout: 0.0
+      target_modules:
+        - self_attn.q
+        - self_attn.k
+        - self_attn.v
+        - self_attn.o
+        - cross_attn.q
+        - cross_attn.k
+        - cross_attn.v
+        - cross_attn.o
+        - ffn.0
+        - ffn.2
+
+lr_scheduler_type: "cosine"
+learning_rate: 1e-4
+num_epochs: 1
+max_steps: 2000
+log_every: 10
+save_every: 500
+eval_every: 0
+
+gradient_accumulation_steps: 1
+weight_decay: 0.0
+resume: null
