@@ -1,7 +1,7 @@
 train:
   _target_: fastwam.datasets.lerobot.robot_video_dataset.RobotVideoDataset
   dataset_dirs:
-    - ./data/ercp_10ep_rpm_v2
+    - ./data/ercp_300ep_rpm_v1
   shape_meta:
     images:
       - key: mother
@@ -61,7 +61,7 @@ train:
 val:
   _target_: fastwam.datasets.lerobot.robot_video_dataset.RobotVideoDataset
   dataset_dirs:
-    - ./data/ercp_10ep_rpm_v2
+    - ./data/ercp_300ep_rpm_v1
   shape_meta:
     images:
       - key: mother

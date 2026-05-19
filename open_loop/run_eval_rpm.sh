@@ -6,7 +6,7 @@ set -euo pipefail
 # ============================================================
 
 # --- Checkpoint ---
-CHECKPOINT="/mnt/afs/250010147/wanhao/FastWAM/runs/ercp_idm_2cam224_1e-4_lora_qq_overfit_rpm/2026-05-19_06-40-17/checkpoints/weights/step_002000_lora.pt"
+CHECKPOINT="runs/ercp_idm_2cam224_1e-4_lora_qq_overfit_rpm/2026-05-19_09-35-51/checkpoints/weights/step_002000_lora.pt"
 STATS=""
 
 # --- Task config (hydra override) ---
@@ -16,7 +16,7 @@ TASK="ercp_idm_2cam224_1e-4_lora_qq_overfit_rpm"
 EPISODE_IDS=(2)
 
 # --- Inference settings ---
-EXECUTION_HORIZON=32
+EXECUTION_HORIZON=8
 NUM_INFERENCE_STEPS=10
 MAX_STEPS=""
 
@@ -27,6 +27,7 @@ RAND_DEVICE="cpu"
 # --- Other ---
 SEED=42
 TILED=""
+USE_ATC="--use-atc"
 OUTPUT_DIR=""
 
 # ============================================================
@@ -52,6 +53,7 @@ CMD=(
 [[ -n "$STATS" ]]      && CMD+=(--stats "$STATS")
 [[ -n "$MAX_STEPS" ]]   && CMD+=(--max-steps "$MAX_STEPS")
 [[ -n "$TILED" ]]       && CMD+=($TILED)
+[[ -n "$USE_ATC" ]]     && CMD+=($USE_ATC)
 [[ -n "$OUTPUT_DIR" ]]  && CMD+=(--output-dir "$OUTPUT_DIR")
 
 echo ">>> ${CMD[*]}"

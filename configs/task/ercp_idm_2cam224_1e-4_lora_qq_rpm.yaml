@@ -1,22 +1,19 @@
 # @package _global_
 
 defaults:
-  - override /data: ercp_2cam
+  - override /data: ercp_2cam_rpm
   - override /model: fastwam_idm
   - _self_
 
+# dataloading
 batch_size: 16
-num_workers: 4
+num_workers: 3
 
 data:
   train:
-    pretrained_norm_stats: ./runs/ercp_idm_2cam224_1e-4/2026-05-16_17-34-51/dataset_stats.json
-    episode_ids: [14, 27, 32, 56, 78, 121, 222, 254, 277, 287]
-    val_set_proportion: 0.0
+    pretrained_norm_stats: null
   val:
-    pretrained_norm_stats: ./runs/ercp_idm_2cam224_1e-4/2026-05-16_17-34-51/dataset_stats.json
-    episode_ids: [14, 27, 32, 56, 78, 121, 222, 254, 277, 287]
-    val_set_proportion: 0.0
+    pretrained_norm_stats: null
 
 model:
   mot_checkpoint_mixed_attn: true
@@ -36,7 +33,7 @@ lora:
       enabled: true
       rank: 16
       alpha: 16
-      dropout: 0.0
+      dropout: 0.05
       target_modules:
         - self_attn.q
         - self_attn.k
@@ -50,7 +47,7 @@ lora:
       enabled: true
       rank: 64
       alpha: 64
-      dropout: 0.0
+      dropout: 0.05
       target_modules:
         - self_attn.q
         - self_attn.k
@@ -63,14 +60,16 @@ lora:
         - ffn.0
         - ffn.2
 
+# scheduler
 lr_scheduler_type: "cosine"
 learning_rate: 1e-4
 num_epochs: 1
-max_steps: 1000
+max_steps: 30000
 log_every: 10
-save_every: 500
-eval_every: 200
+save_every: 2000
+eval_every: 500
 
+# training
 gradient_accumulation_steps: 1
 weight_decay: 0.0
 resume: null

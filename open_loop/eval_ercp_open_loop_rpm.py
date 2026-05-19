@@ -13,7 +13,6 @@ import hashlib
 import inspect
 import json
 import os
-import re
 import sys
 import time
 from pathlib import Path
@@ -43,33 +42,16 @@ from fastwam.datasets.lerobot.robot_video_dataset import DEFAULT_PROMPT  # noqa:
 from fastwam.datasets.lerobot.utils.normalizer import load_dataset_stats_from_json  # noqa: E402
 from fastwam.utils import misc  # noqa: E402
 from fastwam.utils.logging_config import setup_logging  # noqa: E402
-
-
-# ---------------------------------------------------------------------------
-# RPM-specific metrics
-# ---------------------------------------------------------------------------
-
-def direction_accuracy(pred: np.ndarray, gt: np.ndarray, threshold: float = 5.0) -> float:
-    pred_sign = np.sign(pred) * (np.abs(pred) > threshold).astype(np.float32)
-    gt_sign = np.sign(gt) * (np.abs(gt) > threshold).astype(np.float32)
-    return float(np.mean(pred_sign == gt_sign))
-
-
-def still_false_positive_rate(pred: np.ndarray, gt: np.ndarray, still_thresh: float = 5.0, pred_thresh: float = 20.0) -> float:
-    still_mask = np.abs(gt) <= still_thresh
-    if still_mask.sum() == 0:
-        return 0.0
-    return float(np.mean(np.abs(pred[still_mask]) > pred_thresh))
-
-
-def motion_amplitude_ratio(pred: np.ndarray, gt: np.ndarray, motion_thresh: float = 20.0) -> float:
-    motion_mask = np.abs(gt) > motion_thresh
-    if motion_mask.sum() == 0:
-        return 1.0
-    gt_amp = np.mean(np.abs(gt[motion_mask]))
-    if gt_amp < 1e-6:
-        return 1.0
-    return float(np.mean(np.abs(pred[motion_mask])) / gt_amp)
+from ercp_open_loop_rpm_atc import (  # noqa: E402
+    aggregate_executed_predictions,
+    build_metrics_payload,
+    build_prediction_payload,
+    default_output_dir,
+    motion_amplitude_ratio,
+    safe_name,
+    still_false_positive_rate,
+    direction_accuracy,
+)
 
 
 # ---------------------------------------------------------------------------
@@ -91,6 +73,7 @@ def parse_args() -> tuple[argparse.Namespace, list[str]]:
     parser.add_argument("--rand-device", default="cpu", help="Device for random latent generation.")
     parser.add_argument("--seed", type=int, default=42, help="Base random seed.")
     parser.add_argument("--tiled", action="store_true", help="Use tiled VAE.")
+    parser.add_argument("--use-atc", action="store_true", help="Enable causal mean action chunk aggregation.")
     parser.add_argument("--output-dir", default=None, help="Output directory.")
     args, hydra_overrides = parser.parse_known_args()
     return args, hydra_overrides
@@ -115,34 +98,12 @@ def infer_stats_path(checkpoint: Path, explicit_stats: str | None) -> Path:
     if not stats.is_file():
         raise FileNotFoundError(f"dataset stats file not found. Pass `--stats` explicitly. Looked for: {stats}")
     return stats
-
-
-def safe_name(text: str) -> str:
-    return re.sub(r"[^A-Za-z0-9_.-]+", "_", text).strip("_") or "run"
-
-
 def configure_cache_dirs(output_dir: Path) -> None:
     cache_base = Path(os.environ.get("FASTWAM_OPEN_LOOP_CACHE", "/tmp/fastwam_open_loop_cache"))
     cache_root = cache_base / safe_name(str(output_dir.resolve()))
     os.environ.setdefault("HF_HOME", str(cache_root / "huggingface"))
     os.environ.setdefault("HF_DATASETS_CACHE", str(cache_root / "huggingface" / "datasets"))
     os.environ.setdefault("TORCH_HOME", str(cache_root / "torch"))
-
-
-def default_output_dir(checkpoint: Path, episode_id: int, execution_horizon: int, num_inference_steps: int) -> Path:
-    if len(checkpoint.parents) >= 4:
-        run_name = f"{checkpoint.parents[3].name}_{checkpoint.parents[2].name}"
-    else:
-        run_name = checkpoint.stem
-    return (
-        REPO_ROOT
-        / "open_loop"
-        / "results"
-        / safe_name(run_name)
-        / f"episode_{episode_id:06d}_h{execution_horizon}_steps{num_inference_steps}_{checkpoint.stem}"
-    )
-
-
 def load_cfg(hydra_overrides: list[str]):
     with hydra.initialize_config_dir(config_dir=str(REPO_ROOT / "configs"), version_base="1.3"):
         cfg = hydra.compose(config_name="train", overrides=hydra_overrides)
@@ -510,6 +471,41 @@ def plot_actions(
     plt.close(fig)
 
 
+def plot_actions_compare(
+    gt: np.ndarray,
+    raw_pred: np.ndarray,
+    atc_pred: np.ndarray,
+    labels: list[str],
+    chunk_starts: np.ndarray,
+    title: str,
+    save_path: Path,
+) -> None:
+    import matplotlib.pyplot as plt
+
+    dim = gt.shape[1]
+    fig, axes = plt.subplots(dim, 1, figsize=(14, max(3 * dim, 4)), sharex=True)
+    if dim == 1:
+        axes = [axes]
+    x = np.arange(gt.shape[0])
+    valid_chunk_starts = chunk_starts[chunk_starts < gt.shape[0]]
+    for i, ax in enumerate(axes):
+        ax.plot(x, gt[:, i], label="GT", linewidth=1.8)
+        ax.plot(x, raw_pred[:, i], label="Raw", linewidth=1.2, alpha=0.9)
+        ax.plot(x, atc_pred[:, i], label="ATC", linewidth=1.6)
+        if len(valid_chunk_starts) > 0:
+            ax.plot(valid_chunk_starts, atc_pred[valid_chunk_starts, i], "ro", markersize=3, label="Chunk start")
+        ax.axhline(y=0, color="gray", linewidth=0.5, linestyle="--")
+        ax.set_ylabel(f"{labels[i]} (rpm)")
+        ax.grid(True, alpha=0.35)
+        if i == 0:
+            ax.legend()
+    axes[-1].set_xlabel("Executed step")
+    fig.suptitle(title)
+    fig.tight_layout()
+    fig.savefig(save_path, dpi=160)
+    plt.close(fig)
+
+
 # ---------------------------------------------------------------------------
 # Per-episode evaluation
 # ---------------------------------------------------------------------------
@@ -554,20 +550,26 @@ def evaluate_single_episode(
         episode_id=episode_id,
         execution_horizon=args.execution_horizon,
         num_inference_steps=args.num_inference_steps,
+        use_atc=bool(args.use_atc),
     )
     output_dir.mkdir(parents=True, exist_ok=True)
 
     processor = reader.processor
-    pred_actions: list[np.ndarray] = []
     gt_actions: list[np.ndarray] = []
     chunk_starts: list[int] = []
     infer_times_ms: list[float] = []
+    chunk_predictions: list[np.ndarray] = []
+    chunk_start_steps: list[int] = []
+    executed_steps_per_chunk: list[int] = []
+    episode_action_horizon: int | None = None
 
     current_step = 0
     chunk_idx = 0
     while current_step < max_steps:
         sample = reader.get(current_step)
         action_horizon = int(sample["action"].shape[0])
+        if episode_action_horizon is None:
+            episode_action_horizon = action_horizon
         pred_action_norm, elapsed_ms = infer_action_chunk(
             model=model,
             sample=sample,
@@ -591,12 +593,13 @@ def evaluate_single_episode(
         if steps_to_take <= 0:
             break
 
-        start_out_idx = sum(x.shape[0] for x in pred_actions)
+        start_out_idx = sum(executed_steps_per_chunk)
         chunk_starts.append(start_out_idx)
-        pred_chunk = pred_action_raw[:steps_to_take]
+        chunk_predictions.append(pred_action_raw)
+        chunk_start_steps.append(current_step)
+        executed_steps_per_chunk.append(steps_to_take)
         gt_action_chunk = raw_action[current_step : current_step + steps_to_take]
 
-        pred_actions.append(pred_chunk)
         gt_actions.append(gt_action_chunk)
         infer_times_ms.append(float(elapsed_ms))
 
@@ -608,41 +611,34 @@ def evaluate_single_episode(
         chunk_idx += 1
 
     # --- aggregate ---
-    pred_action_arr = np.concatenate(pred_actions, axis=0)
     gt_action_arr = np.concatenate(gt_actions, axis=0)
     chunk_starts_arr = np.asarray(chunk_starts, dtype=np.int64)
-
-    action_diff = pred_action_arr - gt_action_arr
-    dir_acc = direction_accuracy(pred_action_arr, gt_action_arr)
-    still_fp = still_false_positive_rate(pred_action_arr, gt_action_arr)
-    amp_ratio = motion_amplitude_ratio(pred_action_arr, gt_action_arr)
+    raw_pred_action_arr, atc_pred_action_arr, atc_support_count = aggregate_executed_predictions(
+        chunk_predictions=chunk_predictions,
+        chunk_start_steps=chunk_start_steps,
+        executed_steps_per_chunk=executed_steps_per_chunk,
+        use_atc=bool(args.use_atc),
+    )
+    pred_action_arr = atc_pred_action_arr if args.use_atc else raw_pred_action_arr
 
     # Per-dimension metrics
     action_labels = feature_names(info, "action", pred_action_arr.shape[1])
-    per_dim_dir_acc = {}
-    per_dim_l1 = {}
-    for d in range(pred_action_arr.shape[1]):
-        per_dim_dir_acc[action_labels[d]] = direction_accuracy(pred_action_arr[:, d], gt_action_arr[:, d])
-        per_dim_l1[action_labels[d]] = float(np.mean(np.abs(action_diff[:, d])))
-
-    metrics = {
-        "checkpoint": str(checkpoint_path),
-        "stats": str(stats_path),
-        "episode_id": int(episode_id),
-        "evaluated_steps": int(pred_action_arr.shape[0]),
-        "execution_horizon": int(args.execution_horizon),
-        "num_inference_steps": int(args.num_inference_steps),
-        "num_chunks": int(len(chunk_starts)),
-        "action_l1": float(np.mean(np.abs(action_diff))),
-        "action_l2": float(np.mean(np.square(action_diff))),
-        "direction_accuracy": dir_acc,
-        "still_false_positive_rate": still_fp,
-        "motion_amplitude_ratio": amp_ratio,
-        "per_dim_direction_accuracy": per_dim_dir_acc,
-        "per_dim_action_l1": per_dim_l1,
-        "mean_infer_ms": float(np.mean(infer_times_ms)),
-        "median_infer_ms": float(np.median(infer_times_ms)),
-    }
+    metrics = build_metrics_payload(
+        checkpoint_path=checkpoint_path,
+        stats_path=stats_path,
+        episode_id=episode_id,
+        execution_horizon=int(args.execution_horizon),
+        num_inference_steps=int(args.num_inference_steps),
+        num_chunks=int(len(chunk_starts)),
+        action_horizon=int(episode_action_horizon or 0),
+        infer_times_ms=infer_times_ms,
+        gt_action_arr=gt_action_arr,
+        pred_action_arr=pred_action_arr,
+        action_labels=action_labels,
+        use_atc=bool(args.use_atc),
+        raw_pred_action_arr=raw_pred_action_arr,
+        atc_support_count=atc_support_count,
+    )
 
     # --- plot ---
     plot_actions(
@@ -653,24 +649,49 @@ def evaluate_single_episode(
         title=f"Episode {episode_id} Open-Loop RPM Actions",
         save_path=output_dir / "actions.png",
     )
+    if args.use_atc:
+        plot_actions_compare(
+            gt=gt_action_arr,
+            raw_pred=raw_pred_action_arr,
+            atc_pred=atc_pred_action_arr,
+            labels=action_labels,
+            chunk_starts=chunk_starts_arr,
+            title=f"Episode {episode_id} Open-Loop RPM Actions (Raw vs ATC)",
+            save_path=output_dir / "actions_compare.png",
+        )
 
     # --- save ---
     with open(output_dir / "metrics.json", "w", encoding="utf-8") as f:
         json.dump(metrics, f, ensure_ascii=True, indent=2)
     np.savez_compressed(
         output_dir / "predictions.npz",
-        pred_action=pred_action_arr,
-        gt_action=gt_action_arr,
-        chunk_starts=chunk_starts_arr,
-        infer_times_ms=np.asarray(infer_times_ms, dtype=np.float32),
+        **build_prediction_payload(
+            pred_action_arr=pred_action_arr,
+            gt_action_arr=gt_action_arr,
+            chunk_starts_arr=chunk_starts_arr,
+            infer_times_ms=np.asarray(infer_times_ms, dtype=np.float32),
+            use_atc=bool(args.use_atc),
+            raw_pred_action_arr=raw_pred_action_arr,
+            atc_support_count=atc_support_count,
+        ),
     )
     ep_wall = time.perf_counter() - t_ep
+    dir_acc = metrics["direction_accuracy"]
+    still_fp = metrics["still_false_positive_rate"]
+    amp_ratio = metrics["motion_amplitude_ratio"]
     print(
         f"  Episode {episode_id} done in {ep_wall:.1f}s  "
         f"action_l1={metrics['action_l1']:.2f}  dir_acc={dir_acc:.3f}  "
         f"still_fp={still_fp:.3f}  amp_ratio={amp_ratio:.3f}",
         flush=True,
     )
+    if args.use_atc:
+        print(
+            f"    raw_action_l1={metrics['raw_action_l1']:.2f}  "
+            f"raw_still_fp={metrics['raw_still_false_positive_rate']:.3f}  "
+            f"mean_support={metrics['mean_atc_support_count']:.2f}",
+            flush=True,
+        )
     return metrics
 
 
@@ -701,6 +722,7 @@ def main() -> None:
         episode_id=episode_ids[0],
         execution_horizon=args.execution_horizon,
         num_inference_steps=args.num_inference_steps,
+        use_atc=bool(args.use_atc),
     )
     first_output_dir.mkdir(parents=True, exist_ok=True)
     configure_cache_dirs(first_output_dir)
@@ -714,6 +736,13 @@ def main() -> None:
     cfg = load_cfg(hydra_overrides)
     data_cfg = data_config_node(cfg)
     print(f"      done in {time.perf_counter() - t0:.1f}s", flush=True)
+    inferred_action_horizon = int(data_cfg.num_frames) - 1
+    if args.use_atc and int(args.execution_horizon) >= inferred_action_horizon:
+        print(
+            f"WARNING: ATC enabled but execution_horizon={args.execution_horizon} "
+            f">= action_horizon={inferred_action_horizon}; no overlap means ATC will be a no-op.",
+            flush=True,
+        )
 
     root = configured_dataset_root(data_cfg)
     info = read_info(root)
@@ -762,6 +791,26 @@ def main() -> None:
         avg_amp = np.mean([m["motion_amplitude_ratio"] for m in all_metrics])
         print(f"  Mean action_l1={avg_l1:.2f}  direction_acc={avg_dir_acc:.3f}", flush=True)
         print(f"  Mean still_fp_rate={avg_still_fp:.3f}  amplitude_ratio={avg_amp:.3f}", flush=True)
+        if args.use_atc:
+            raw_avg_l1 = np.mean([m["raw_action_l1"] for m in all_metrics])
+            raw_avg_dir_acc = np.mean([m["raw_direction_accuracy"] for m in all_metrics])
+            raw_avg_still_fp = np.mean([m["raw_still_false_positive_rate"] for m in all_metrics])
+            raw_avg_amp = np.mean([m["raw_motion_amplitude_ratio"] for m in all_metrics])
+            print(
+                f"  Raw  action_l1={raw_avg_l1:.2f}  direction_acc={raw_avg_dir_acc:.3f}",
+                flush=True,
+            )
+            print(
+                f"  Raw  still_fp_rate={raw_avg_still_fp:.3f}  amplitude_ratio={raw_avg_amp:.3f}",
+                flush=True,
+            )
+            print(
+                f"  Delta action_l1={avg_l1 - raw_avg_l1:+.2f}  "
+                f"direction_acc={avg_dir_acc - raw_avg_dir_acc:+.3f}  "
+                f"still_fp_rate={avg_still_fp - raw_avg_still_fp:+.3f}  "
+                f"amplitude_ratio={avg_amp - raw_avg_amp:+.3f}",
+                flush=True,
+            )
     print(f"{'='*60}", flush=True)
 
 

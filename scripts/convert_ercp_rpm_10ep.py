@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import csv
 import json
-import os
+import shutil
 from pathlib import Path
 
 import numpy as np
@@ -14,14 +14,15 @@ FPS = 30
 VIDEO_HEIGHT = 270
 VIDEO_WIDTH = 480
 CHUNK_SIZE = 1000
+DEADZONE_THRESHOLD = 50.0
 
 RAW_CSV_DIR = Path("/mnt/afs/250010147/wanhao/FastWAM/data/raw/csv_data")
 CROPPED_VIDEO_ROOT = Path(
     "/mnt/afs/250010147/wanhao/FastWAM/data/ercp_300ep_fastwam_lerobot_cropped/videos/chunk-000"
 )
-OUTPUT_ROOT = Path("/mnt/afs/250010147/wanhao/FastWAM/data/ercp_10ep_rpm_v2")
+OUTPUT_ROOT = Path("/mnt/afs/250010147/wanhao/FastWAM/data/ercp_300ep_rpm_v1")
 
-RAW_EPISODE_IDS = [14, 27, 32, 56, 78, 121, 222, 254, 277, 287]
+RAW_EPISODE_IDS = list(range(1, 301))
 
 PHASE_ORDER = [
     "target_acquisition",
@@ -61,6 +62,10 @@ def read_csv_episode(csv_path: Path) -> list[dict]:
         return list(csv.DictReader(handle))
 
 
+def apply_rpm_deadzone(action_raw: list[float]) -> list[float]:
+    return [0.0 if abs(value) < DEADZONE_THRESHOLD else value for value in action_raw]
+
+
 def build_episode_rows(
     rows: list[dict],
     episode_index: int,
@@ -83,17 +88,19 @@ def build_episode_rows(
             float(row["m3_real_rpm"]),
             float(row["m4_real_rpm"]),
         ]
-        action = [
+        action_raw = [
             float(row["m2_target_rpm"]),
             float(row["m3_target_rpm"]),
             float(row["m4_target_rpm"]),
         ]
+        action = apply_rpm_deadzone(action_raw)
 
         pair_id = int(row["video_pair_id"])
         episode_rows.append(
             {
                 "observation.state": state,
                 "action": action,
+                "_action_raw": action_raw,
                 "timestamp": (pair_id - 1) / FPS,
                 "frame_index": frame_index,
                 "episode_index": episode_index,
@@ -103,6 +110,17 @@ def build_episode_rows(
         )
 
     return episode_rows
+
+
+def count_deadzone_zeroed_frames(episode_rows: list[dict]) -> int:
+    return sum(
+        1
+        for row in episode_rows
+        if any(
+            cleaned == 0.0 and raw != 0.0
+            for cleaned, raw in zip(row["action"], row["_action_raw"])
+        )
+    )
 
 
 def compute_episode_stats(episode_rows: list[dict]) -> dict[str, dict[str, np.ndarray]]:
@@ -250,7 +268,7 @@ def _episode_tasks(rows: list[dict]) -> list[str]:
     return seen
 
 
-def symlink_episode_videos(
+def copy_episode_videos(
     raw_episode_id: int,
     new_episode_index: int,
     output_root: Path,
@@ -273,7 +291,7 @@ def symlink_episode_videos(
         dst.parent.mkdir(parents=True, exist_ok=True)
         if dst.exists() or dst.is_symlink():
             dst.unlink()
-        os.symlink(src.resolve(), dst)
+        shutil.copy2(src, dst)
 
 
 def convert_dataset() -> None:
@@ -298,6 +316,9 @@ def convert_dataset() -> None:
             episode_index=new_index,
             global_index_offset=total_frames,
         )
+        n_frames = len(episode_rows)
+        n_zeroed = count_deadzone_zeroed_frames(episode_rows)
+        print(f"  deadzone zeroed: {n_zeroed}/{n_frames} frames ({100 * n_zeroed / n_frames:.1f}%)")
         episode_stats = compute_episode_stats(episode_rows)
 
         chunk_index = new_index // CHUNK_SIZE
@@ -308,7 +329,7 @@ def convert_dataset() -> None:
         parquet_path.parent.mkdir(parents=True, exist_ok=True)
         pq.write_table(_build_episode_table(episode_rows), parquet_path)
 
-        symlink_episode_videos(raw_id, new_index, OUTPUT_ROOT)
+        copy_episode_videos(raw_id, new_index, OUTPUT_ROOT)
 
         episodes_rows.append(
             {
