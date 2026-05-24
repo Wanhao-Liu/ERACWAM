@@ -82,6 +82,7 @@ class FastWAM(torch.nn.Module):
         loss_lambda_video: float = 1.0,
         loss_lambda_action: float = 1.0,
         action_loss_weighting: dict[str, Any] | None = None,
+        rotation_alignment: dict[str, Any] | None = None,
     ):
         super().__init__()
         self.video_expert = video_expert
@@ -130,6 +131,15 @@ class FastWAM(torch.nn.Module):
         self.loss_lambda_action = float(loss_lambda_action)
         self.action_loss_weighting = {} if action_loss_weighting is None else dict(action_loss_weighting)
 
+        self.rotation_alignment_cfg = {} if rotation_alignment is None else dict(rotation_alignment)
+        self.rotation_adapter = None
+        if bool(self.rotation_alignment_cfg.get("enabled", False)):
+            from .rotation_adapter import RotationAdapter
+            self.rotation_adapter = RotationAdapter(
+                video_hidden_dim=int(self.video_expert.hidden_dim),
+                rotation_dims=list(self.rotation_alignment_cfg.get("rotation_dims", [1, 2])),
+            ).to(torch_dtype)
+
         self.to(self.device)
 
     @classmethod
@@ -157,6 +167,7 @@ class FastWAM(torch.nn.Module):
         loss_lambda_video: float = 1.0,
         loss_lambda_action: float = 1.0,
         action_loss_weighting: dict[str, Any] | None = None,
+        rotation_alignment: dict[str, Any] | None = None,
     ):
         if video_dit_config is None:
             raise ValueError("`video_dit_config` is required for FastWAM.from_wan22_pretrained().")
@@ -215,6 +226,7 @@ class FastWAM(torch.nn.Module):
             loss_lambda_video=loss_lambda_video,
             loss_lambda_action=loss_lambda_action,
             action_loss_weighting=action_loss_weighting,
+            rotation_alignment=rotation_alignment,
         )
         model.model_paths = {
             "video_dit": components.dit_path,
@@ -1150,6 +1162,8 @@ class FastWAM(torch.nn.Module):
         }
         if self.proprio_encoder is not None:
             payload["proprio_encoder"] = self.proprio_encoder.state_dict()
+        if self.rotation_adapter is not None:
+            payload["rotation_adapter"] = self.rotation_adapter.state_dict()
         if optimizer is not None:
             payload["optimizer"] = optimizer.state_dict()
         torch.save(payload, path)
@@ -1170,6 +1184,14 @@ class FastWAM(torch.nn.Module):
                 logger.warning("Checkpoint has no `proprio_encoder` weights; keeping current `proprio_encoder` params.")
         elif "proprio_encoder" in payload:
             logger.warning("Checkpoint contains `proprio_encoder` weights but current model has `proprio_dim=None`; ignoring.")
+
+        if self.rotation_adapter is not None:
+            if "rotation_adapter" in payload:
+                self.rotation_adapter.load_state_dict(payload["rotation_adapter"], strict=True)
+            else:
+                logger.warning("Checkpoint has no `rotation_adapter` weights; keeping random init.")
+        elif "rotation_adapter" in payload:
+            logger.warning("Checkpoint contains `rotation_adapter` but model has rotation disabled; ignoring.")
 
         if optimizer is not None and "optimizer" in payload:
             optimizer.load_state_dict(payload["optimizer"])

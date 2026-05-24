@@ -6,14 +6,13 @@ set -euo pipefail
 # ============================================================
 
 # --- Checkpoint ---
-CHECKPOINT="runs/ercp_idm_2cam224_1e-4_lora_qq_overfit_rpm/2026-05-19_09-35-51/checkpoints/weights/step_002000_lora.pt"
+CHECKPOINT="/mnt/afs/250010147/wanhao/FastWAM/runs/ercp_idm_2cam224_1e-4_lora_qq_overfit_rpm/2026-05-24_13-25-26/checkpoints/weights/step_002000_lora.pt"
 STATS=""
-
 # --- Task config (hydra override) ---
 TASK="ercp_idm_2cam224_1e-4_lora_qq_overfit_rpm"
 
 # --- Episodes to evaluate ---
-EPISODE_IDS=(2)
+EPISODE_IDS=(0)
 
 # --- Inference settings ---
 EXECUTION_HORIZON=8
@@ -27,8 +26,10 @@ RAND_DEVICE="cpu"
 # --- Other ---
 SEED=42
 TILED=""
-USE_ATC="--use-atc"
+USE_ATC=""
 OUTPUT_DIR=""
+# "true" for SO(2) checkpoints, "false" for baseline checkpoints, empty to use config default.
+ROTATION_ALIGNMENT="false"
 
 # ============================================================
 #  Launch logic
@@ -55,6 +56,7 @@ CMD=(
 [[ -n "$TILED" ]]       && CMD+=($TILED)
 [[ -n "$USE_ATC" ]]     && CMD+=($USE_ATC)
 [[ -n "$OUTPUT_DIR" ]]  && CMD+=(--output-dir "$OUTPUT_DIR")
+[[ -n "$ROTATION_ALIGNMENT" ]] && CMD+=("model.rotation_alignment.enabled=${ROTATION_ALIGNMENT}")
 
 echo ">>> ${CMD[*]}"
 exec "${CMD[@]}"

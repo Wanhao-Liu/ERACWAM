@@ -133,6 +133,16 @@ class FastWAMIDM(FastWAMJoint):
                 "ensure `seperated_timestep=true` and `fuse_vae_embedding_in_latents=true`."
             )
 
+        # SO(2) Rotation Alignment: rotate action to canonical frame
+        if self.rotation_adapter is not None:
+            _vid_tokens = video_pre_cond["tokens"]
+            if bool(self.rotation_alignment_cfg.get("detach_video_for_theta", True)):
+                _vid_tokens = _vid_tokens.detach()
+            theta_sin, theta_cos = self.rotation_adapter.predict_angle(_vid_tokens)
+            action = self.rotation_adapter.rotate_action(action, theta_sin, theta_cos, inverse=False)
+            noisy_action = self.train_action_scheduler.add_noise(action, noise_action, timestep_action)
+            target_action = self.train_action_scheduler.training_target(action, noise_action, timestep_action)
+
         action_pre = self.action_expert.pre_dit(
             action_tokens=noisy_action,
             timestep=timestep_action,
@@ -235,6 +245,10 @@ class FastWAMIDM(FastWAMJoint):
             loss_dict["motion_mag_mean"] = float(motion_mag.mean().detach().item())
             loss_dict["motion_weight_mean"] = float(motion_weights.mean().detach().item())
             loss_dict["motion_weight_max"] = float(motion_weights.max().detach().item())
+        if self.rotation_adapter is not None:
+            theta_deg = torch.atan2(theta_sin, theta_cos).detach() * (180.0 / 3.14159)
+            loss_dict["rotation_theta_mean_deg"] = float(theta_deg.mean().item())
+            loss_dict["rotation_theta_std_deg"] = float(theta_deg.std().item())
         return loss_total, loss_dict
 
     @torch.no_grad()
@@ -438,6 +452,13 @@ class FastWAMIDM(FastWAMJoint):
             video_attention_mask=attention_mask[:video_seq_len, :video_seq_len],
         )
 
+        # SO(2) Rotation Alignment: predict θ for inverse rotation after denoising
+        _infer_theta_sin, _infer_theta_cos = None, None
+        if self.rotation_adapter is not None:
+            _infer_theta_sin, _infer_theta_cos = self.rotation_adapter.predict_angle(
+                video_pre_cond["tokens"]
+            )
+
         infer_timesteps_action, infer_deltas_action = self.infer_action_scheduler.build_inference_schedule(
             num_inference_steps=num_inference_steps,
             device=self.device,
@@ -456,6 +477,12 @@ class FastWAMIDM(FastWAMJoint):
                 video_seq_len=video_seq_len,
             )
             latents_action = self.infer_action_scheduler.step(pred_action, step_delta_action, latents_action)
+
+        # SO(2) Rotation Alignment: rotate denoised action back to motor space
+        if self.rotation_adapter is not None:
+            latents_action = self.rotation_adapter.rotate_action(
+                latents_action, _infer_theta_sin, _infer_theta_cos, inverse=True
+            )
 
         return {
             "video": self._decode_latents(latents_video, tiled=tiled),

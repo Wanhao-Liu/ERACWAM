@@ -108,6 +108,9 @@ class Wan22Trainer:
         proprio_encoder = getattr(self.model, "proprio_encoder", None)
         if proprio_encoder is not None:
             trainable_params.extend(list(proprio_encoder.parameters()))
+        rotation_adapter = getattr(self.model, "rotation_adapter", None)
+        if rotation_adapter is not None:
+            trainable_params.extend(list(rotation_adapter.parameters()))
         self.optimizer = torch.optim.AdamW(
             trainable_params,
             lr=self.learning_rate,
@@ -319,6 +322,10 @@ class Wan22Trainer:
         if proprio_encoder is not None:
             proprio_encoder.train()
             proprio_encoder.requires_grad_(True)
+        rotation_adapter = getattr(model, "rotation_adapter", None)
+        if rotation_adapter is not None:
+            rotation_adapter.train()
+            rotation_adapter.requires_grad_(True)
 
     @staticmethod
     def _to_batched_eval_sample(sample):
@@ -605,6 +612,8 @@ class Wan22Trainer:
             }
             if model.proprio_encoder is not None:
                 payload["proprio_encoder"] = model.proprio_encoder.state_dict()
+            if getattr(model, "rotation_adapter", None) is not None:
+                payload["rotation_adapter"] = model.rotation_adapter.state_dict()
             torch.save(payload, ckpt_path)
         else:
             ckpt_path = os.path.join(self.weights_dir, f"{step_tag}.pt")

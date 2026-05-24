@@ -281,6 +281,7 @@ def create_fastwam_idm(
     action_loss_weighting=None,
     mot_checkpoint_mixed_attn: bool = True,
     redirect_common_files: bool = True,
+    rotation_alignment=None,
     model_dtype: torch.dtype = torch.bfloat16,
     device: str = "cuda",
 ):
@@ -337,6 +338,13 @@ def create_fastwam_idm(
             f"`action_loss_weighting` must be dict-like, got {type(action_loss_weighting)}"
         )
 
+    if isinstance(rotation_alignment, DictConfig):
+        rotation_alignment = OmegaConf.to_container(rotation_alignment, resolve=True)
+    if rotation_alignment is None:
+        rotation_alignment = {}
+    if not isinstance(rotation_alignment, dict):
+        raise ValueError(f"`rotation_alignment` must be dict-like, got {type(rotation_alignment)}")
+
     return FastWAMIDM.from_wan22_pretrained(
         device=device,
         torch_dtype=model_dtype,
@@ -360,6 +368,7 @@ def create_fastwam_idm(
         loss_lambda_video=float(loss.get("lambda_video", 1.0)),
         loss_lambda_action=float(loss.get("lambda_action", 1.0)),
         action_loss_weighting=action_loss_weighting,
+        rotation_alignment=rotation_alignment,
     )
 
 

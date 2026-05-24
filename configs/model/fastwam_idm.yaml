@@ -56,3 +56,8 @@ action_scheduler:
 
 loss:
   lambda_action: 1.0
+
+rotation_alignment:
+  enabled: false
+  rotation_dims: [1, 2]  # m3, m4 indices in action vector
+  detach_video_for_theta: true

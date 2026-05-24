@@ -42,6 +42,7 @@ from fastwam.datasets.lerobot.robot_video_dataset import DEFAULT_PROMPT  # noqa:
 from fastwam.datasets.lerobot.utils.normalizer import load_dataset_stats_from_json  # noqa: E402
 from fastwam.utils import misc  # noqa: E402
 from fastwam.utils.logging_config import setup_logging  # noqa: E402
+from checkpoint_utils import restore_optional_root_modules  # noqa: E402
 from ercp_open_loop_rpm_atc import (  # noqa: E402
     aggregate_executed_predictions,
     build_metrics_payload,
@@ -162,8 +163,7 @@ def build_model(cfg: Any, checkpoint_path: Path, device: str):
         else:
             raise ValueError(f"Checkpoint missing both `mot` and `dit` keys: {checkpoint_path}")
 
-    if model.proprio_encoder is not None and "proprio_encoder" in payload:
-        model.proprio_encoder.load_state_dict(payload["proprio_encoder"], strict=True)
+    restore_optional_root_modules(model, payload, checkpoint_path=str(checkpoint_path))
     del payload
     torch.cuda.empty_cache()
     model.eval()
