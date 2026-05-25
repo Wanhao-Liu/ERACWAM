@@ -50,10 +50,33 @@ class FastWAMIDM(FastWAMJoint):
             video_tokens_per_frame=cond_video_tokens_per_frame,
             device=device,
         )
-        # action -> action
+        # action -> action: full bidirectional (IDM jointly infers all actions given future video)
         mask[cond_end:, cond_end:] = True
         # action -> cond_video only
         mask[cond_end:, noisy_end:cond_end] = True
+        return mask
+
+    @torch.no_grad()
+    def _build_mot_attention_mask(
+        self,
+        video_seq_len: int,
+        action_seq_len: int,
+        video_tokens_per_frame: int,
+        device: torch.device,
+    ) -> torch.Tensor:
+        total_seq_len = video_seq_len + action_seq_len
+        mask = torch.zeros((total_seq_len, total_seq_len), dtype=torch.bool, device=device)
+
+        mask[:video_seq_len, :video_seq_len] = self.video_expert.build_video_to_video_mask(
+            video_seq_len=video_seq_len,
+            video_tokens_per_frame=video_tokens_per_frame,
+            device=device,
+        )
+
+        # action -> action: full bidirectional (IDM paradigm)
+        mask[video_seq_len:, video_seq_len:] = True
+
+        mask[video_seq_len:, :video_seq_len] = True
         return mask
 
     def training_loss(self, sample, tiled: bool = False):
@@ -435,9 +458,13 @@ class FastWAMIDM(FastWAMJoint):
             fuse_vae_embedding_in_latents=fuse_flag,
         )
         video_seq_len = int(video_pre_cond["tokens"].shape[1])
+        if hasattr(self.action_expert, 'factored_action') and self.action_expert.factored_action:
+            action_seq_len_for_mask = latents_action.shape[1] * self.action_expert.num_actuators
+        else:
+            action_seq_len_for_mask = latents_action.shape[1]
         attention_mask = self._build_mot_attention_mask(
             video_seq_len=video_seq_len,
-            action_seq_len=latents_action.shape[1],
+            action_seq_len=action_seq_len_for_mask,
             video_tokens_per_frame=int(video_pre_cond["meta"]["tokens_per_frame"]),
             device=video_pre_cond["tokens"].device,
         )

@@ -30,7 +30,10 @@ class ActionHead(nn.Module):
 
 
 class ActionDiT(nn.Module):
-    ACTION_BACKBONE_SKIP_PREFIXES = ("action_encoder.", "head.")
+    ACTION_BACKBONE_SKIP_PREFIXES = (
+        "action_encoder.", "head.",
+        "per_dim_encoder.", "dim_embedding.", "per_dim_head.",
+    )
     ACTION_BACKBONE_META_KEYS = (
         "hidden_dim",
         "ffn_dim",
@@ -54,6 +57,8 @@ class ActionDiT(nn.Module):
         attn_head_dim: int,
         num_layers: int,
         use_gradient_checkpointing: bool = False,
+        factored_action: bool = False,
+        num_actuators: int = 3,
     ):
         super().__init__()
         self.hidden_dim = hidden_dim
@@ -63,6 +68,8 @@ class ActionDiT(nn.Module):
         self.freq_dim = freq_dim
         self.num_heads = num_heads
         self.attn_head_dim = attn_head_dim
+        self.factored_action = factored_action
+        self.num_actuators = num_actuators
 
         if num_heads <= 0:
             raise ValueError(f"`num_heads` must be > 0, got {num_heads}")
@@ -71,7 +78,19 @@ class ActionDiT(nn.Module):
         if attn_head_dim % 2 != 0:
             raise ValueError(f"`attn_head_dim` must be even for RoPE, got {attn_head_dim}")
 
-        self.action_encoder = nn.Linear(action_dim, hidden_dim)
+        if factored_action:
+            if action_dim != num_actuators:
+                raise ValueError(
+                    f"`factored_action=True` requires `action_dim == num_actuators`, "
+                    f"got action_dim={action_dim}, num_actuators={num_actuators}"
+                )
+            self.per_dim_encoder = nn.Linear(1, hidden_dim)
+            self.dim_embedding = nn.Embedding(num_actuators, hidden_dim)
+            self.per_dim_head = nn.Linear(hidden_dim, 1)
+        else:
+            self.action_encoder = nn.Linear(action_dim, hidden_dim)
+            self.head = nn.Linear(hidden_dim, action_dim)
+
         self.text_embedding = nn.Sequential(
             nn.Linear(text_dim, hidden_dim),
             nn.GELU(approximate="tanh"),
@@ -95,8 +114,7 @@ class ActionDiT(nn.Module):
                 for _ in range(num_layers)
             ]
         )
-        self.head = nn.Linear(hidden_dim, action_dim)
-        self.freqs = precompute_freqs_cis(attn_head_dim, end=1024)
+        self.register_buffer("freqs", precompute_freqs_cis(attn_head_dim, end=1024), persistent=False)
 
         self.use_gradient_checkpointing = use_gradient_checkpointing
 
@@ -272,18 +290,35 @@ class ActionDiT(nn.Module):
                 )
 
         seq_len = action_tokens.shape[1]
-        if seq_len > self.freqs.shape[0]:
-            raise ValueError(
-                f"Action token length {seq_len} exceeds RoPE cache {self.freqs.shape[0]}."
-            )
 
         t = self.time_embedding(sinusoidal_embedding_1d(self.freq_dim, timestep))
         t_mod = self.time_projection(t).unflatten(1, (6, self.hidden_dim))
 
-        tokens = self.action_encoder(action_tokens)
+        if self.factored_action:
+            B, T, K = batch_size, seq_len, self.num_actuators
+            x = action_tokens.reshape(B, T * K, 1)
+            tokens = self.per_dim_encoder(x)
+            dim_ids = torch.arange(K, device=tokens.device).repeat(T)
+            tokens = tokens + self.dim_embedding(dim_ids)
+            seq_len = T * K
+            rope_positions = torch.arange(T, device=tokens.device).repeat_interleave(K)
+            if int(rope_positions.max()) >= self.freqs.shape[0]:
+                raise ValueError(
+                    f"Action token length {int(rope_positions.max()) + 1} exceeds RoPE cache {self.freqs.shape[0]}."
+                )
+            freqs = self.freqs[rope_positions].view(seq_len, 1, -1).to(tokens.device)
+            action_horizon = T
+        else:
+            if seq_len > self.freqs.shape[0]:
+                raise ValueError(
+                    f"Action token length {seq_len} exceeds RoPE cache {self.freqs.shape[0]}."
+                )
+            tokens = self.action_encoder(action_tokens)
+            freqs = self.freqs[:seq_len].view(seq_len, 1, -1).to(tokens.device)
+            action_horizon = seq_len
+
         context_emb = self.text_embedding(context)
         context_attn_mask = context_mask.unsqueeze(1).expand(-1, seq_len, -1)
-        freqs = self.freqs[:seq_len].view(seq_len, 1, -1).to(tokens.device)
 
         return {
             "tokens": tokens,
@@ -295,10 +330,19 @@ class ActionDiT(nn.Module):
             "meta": {
                 "batch_size": batch_size,
                 "seq_len": seq_len,
+                "factored_action": self.factored_action,
+                "num_actuators": self.num_actuators if self.factored_action else None,
+                "action_horizon": action_horizon,
             },
         }
 
     def post_dit(self, tokens: torch.Tensor, pre_state: Dict[str, Any]) -> torch.Tensor:
+        if self.factored_action:
+            out = self.per_dim_head(tokens).squeeze(-1)
+            B = tokens.shape[0]
+            T = pre_state["meta"]["action_horizon"]
+            K = self.num_actuators
+            return out.reshape(B, T, K)
         return self.head(tokens)
 
     def forward(

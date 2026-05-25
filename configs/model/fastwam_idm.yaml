@@ -34,6 +34,8 @@ video_dit_config:
 
 action_dit_config:
   action_dim: ${data.train.processor.action_output_dim}
+  factored_action: true
+  num_actuators: 3
   hidden_dim: 1024
   ffn_dim: 4096
   num_heads: 24

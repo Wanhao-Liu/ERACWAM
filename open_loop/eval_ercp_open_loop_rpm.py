@@ -42,6 +42,10 @@ from fastwam.datasets.lerobot.robot_video_dataset import DEFAULT_PROMPT, METADAT
 from fastwam.datasets.lerobot.utils.normalizer import load_dataset_stats_from_json  # noqa: E402
 from fastwam.utils import misc  # noqa: E402
 from fastwam.utils.logging_config import setup_logging  # noqa: E402
+from fastwam.models.wan22.fastwam import (  # noqa: E402
+    factored_action_state_dict_keys,
+    validate_factored_action_state_dict,
+)
 from checkpoint_utils import restore_optional_root_modules  # noqa: E402
 from ercp_open_loop_rpm_atc import (  # noqa: E402
     aggregate_executed_predictions,
@@ -149,7 +153,16 @@ def build_model(cfg: Any, checkpoint_path: Path, device: str):
                     print(f"WARNING: non_backbone key '{key}' not found in MoT state dict, skipping.")
             model.mot.load_state_dict(mot_sd, strict=False)
             print(f"Restored {len(nb)} non-backbone params from checkpoint.")
+            nb_keys_loaded = set(nb.keys())
+            factored_missing = [k for k in factored_action_state_dict_keys(mot_sd) if k not in nb_keys_loaded]
+            validate_factored_action_state_dict(
+                model.action_expert, factored_missing, source_desc=f"LoRA non_backbone in {checkpoint_path}"
+            )
         else:
+            factored_missing = factored_action_state_dict_keys(model.mot.state_dict())
+            validate_factored_action_state_dict(
+                model.action_expert, factored_missing, source_desc=f"LoRA non_backbone in {checkpoint_path}"
+            )
             print("WARNING: LoRA checkpoint missing 'non_backbone' key — "
                   "ActionDiT action_encoder/head will be random (likely incorrect).")
         merge_lora(model.mot)
@@ -157,7 +170,8 @@ def build_model(cfg: Any, checkpoint_path: Path, device: str):
         cfg.model.skip_dit_load_from_pretrain = True
         model = instantiate(cfg.model, model_dtype=model_dtype, device=device)
         if "mot" in payload:
-            model.mot.load_state_dict(payload["mot"], strict=False)
+            missing, _ = model.mot.load_state_dict(payload["mot"], strict=False)
+            validate_factored_action_state_dict(model.action_expert, missing, source_desc=str(checkpoint_path))
         elif "dit" in payload:
             model.video_expert.load_state_dict(payload["dit"], strict=False)
         else:

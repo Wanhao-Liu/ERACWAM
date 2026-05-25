@@ -15,6 +15,13 @@ from .schedulers.scheduler_continuous import WanContinuousFlowMatchScheduler
 logger = get_logger(__name__)
 
 
+FACTORED_ACTION_PARAM_STEMS = ("per_dim_encoder.", "dim_embedding.", "per_dim_head.")
+
+
+def factored_action_state_dict_keys(keys: Sequence[str]) -> list[str]:
+    return [k for k in keys if any(stem in k for stem in FACTORED_ACTION_PARAM_STEMS)]
+
+
 def build_action_loss_weights(
     action: torch.Tensor,
     action_is_pad: Optional[torch.Tensor],
@@ -56,6 +63,39 @@ def build_action_loss_weights(
         denom = weights.sum(dim=1, keepdim=True).clamp(min=1e-12)
         return weights / denom
     return weights
+
+
+def validate_factored_action_state_dict(
+    action_expert,
+    missing_keys: list[str],
+    source_desc: str,
+) -> None:
+    """Raise if a factored-action model loaded a checkpoint missing per-dim params."""
+    if not (hasattr(action_expert, 'factored_action') and action_expert.factored_action):
+        return
+    missing_factored = factored_action_state_dict_keys(missing_keys)
+    if missing_factored:
+        raise RuntimeError(
+            f"Checkpoint {source_desc} is missing factored action parameters: "
+            f"{missing_factored[:5]}{'...' if len(missing_factored) > 5 else ''}. "
+            "This checkpoint was saved before Actuator-Centric Tokenization was enabled. "
+            "Set `skip_dit_load_from_pretrain: true` to train from scratch, "
+            "or provide a compatible checkpoint."
+        )
+
+
+def build_action_internal_mask(
+    num_timesteps: int,
+    num_actuators: int,
+    device: torch.device,
+) -> torch.Tensor:
+    """Temporal-Actuator group-causal mask.
+
+    Same timestep: full bidirectional. Cross timestep: causal.
+    """
+    T, K = num_timesteps, num_actuators
+    time_idx = torch.arange(T, device=device).repeat_interleave(K)
+    return time_idx.unsqueeze(1) >= time_idx.unsqueeze(0)
 
 
 class FastWAM(torch.nn.Module):
@@ -1171,7 +1211,8 @@ class FastWAM(torch.nn.Module):
     def load_checkpoint(self, path, optimizer=None):
         payload = torch.load(path, map_location="cpu")
         if "mot" in payload:
-            self.mot.load_state_dict(payload["mot"], strict=False)
+            missing, unexpected = self.mot.load_state_dict(payload["mot"], strict=False)
+            validate_factored_action_state_dict(self.action_expert, missing, source_desc=str(path))
         elif "dit" in payload:
             logger.warning("Loading legacy `dit` checkpoint into video expert only.")
             self.video_expert.load_state_dict(payload["dit"], strict=False)

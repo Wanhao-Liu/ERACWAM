@@ -6,7 +6,7 @@ set -euo pipefail
 # ============================================================
 
 # --- Checkpoint ---
-CHECKPOINT="/mnt/afs/250010147/wanhao/FastWAM/runs/ercp_idm_2cam224_1e-4_lora_qq_overfit_rpm/2026-05-24_16-38-09/checkpoints/weights/step_002000_lora.pt"
+CHECKPOINT="/mnt/afs/250010147/wanhao/FastWAM/runs/ercp_idm_2cam224_1e-4_lora_qq_overfit_rpm/2026-05-25_08-03-44/checkpoints/weights/step_002000_lora.pt"
 STATS=""
 # --- Task config (hydra override) ---
 TASK="ercp_idm_2cam224_1e-4_lora_qq_overfit_rpm"
