@@ -13,7 +13,7 @@ import torch.distributed as dist
 from omegaconf import DictConfig, ListConfig
 from tqdm import tqdm
 
-from fastwam.datasets.lerobot.robot_video_dataset import DEFAULT_PROMPT
+from fastwam.datasets.lerobot.robot_video_dataset import DEFAULT_PROMPT, METADATA_PROMPT
 from fastwam.models.wan22.helpers.loader import _load_registered_model, _resolve_configs
 from fastwam.models.wan22.wan_video_text_encoder import HuggingfaceTokenizer
 from fastwam.utils.config_resolvers import register_default_resolvers
@@ -121,6 +121,7 @@ def _read_unique_prompts(dataset_dirs: list[str]) -> list[str]:
         if not tasks_path.exists():
             raise FileNotFoundError(f"Missing tasks file: {tasks_path}")
 
+        tasks_list = []
         with tasks_path.open("r", encoding="utf-8") as f:
             for line_idx, line in enumerate(f, start=1):
                 line = line.strip()
@@ -130,11 +131,34 @@ def _read_unique_prompts(dataset_dirs: list[str]) -> list[str]:
                 if "task" not in record:
                     raise KeyError(f"Missing `task` field at {tasks_path}:{line_idx}")
                 task = str(record["task"])
+                tasks_list.append(task)
                 prompt = DEFAULT_PROMPT.format(task=task)
                 total_task_rows += 1
                 if prompt not in seen:
                     seen.add(prompt)
                     prompts.append(prompt)
+
+        # Metadata-enriched prompts (Pi0.7-style steerable conditioning)
+        meta_path = Path(ds_dir) / "meta" / "episode_metadata.json"
+        if meta_path.exists():
+            with meta_path.open("r", encoding="utf-8") as f:
+                ep_meta = json.load(f)
+            metadata_combos = set()
+            for meta in ep_meta.values():
+                metadata_combos.add((meta["outcome"], meta["stability"], meta["efficiency"]))
+            for task in tasks_list:
+                for outcome, stability, efficiency in metadata_combos:
+                    prompt = METADATA_PROMPT.format(
+                        phase=task, task=task,
+                        outcome=outcome, stability=stability, efficiency=efficiency,
+                    )
+                    if prompt not in seen:
+                        seen.add(prompt)
+                        prompts.append(prompt)
+            logger.info(
+                "Added metadata-enriched prompts: %d tasks x %d metadata combos.",
+                len(tasks_list), len(metadata_combos),
+            )
 
     logger.info(
         "Loaded %d task rows from %d datasets, deduplicated to %d prompts.",

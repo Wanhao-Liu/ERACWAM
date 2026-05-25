@@ -38,7 +38,7 @@ if str(SRC_ROOT) not in sys.path:
 
 from fastwam.runtime import _mixed_precision_to_model_dtype  # noqa: E402
 from fastwam.datasets.dataset_utils import CenterCrop, Normalize, ResizeSmallestSideAspectPreserving  # noqa: E402
-from fastwam.datasets.lerobot.robot_video_dataset import DEFAULT_PROMPT  # noqa: E402
+from fastwam.datasets.lerobot.robot_video_dataset import DEFAULT_PROMPT, METADATA_PROMPT  # noqa: E402
 from fastwam.datasets.lerobot.utils.normalizer import load_dataset_stats_from_json  # noqa: E402
 from fastwam.utils import misc  # noqa: E402
 from fastwam.utils.logging_config import setup_logging  # noqa: E402
@@ -266,6 +266,7 @@ class DirectEpisodeReader:
         self.fps = float(info["fps"])
         self.context_len = int(data_cfg.context_len)
         self.text_embedding_cache_dir = resolve_path(str(data_cfg.text_embedding_cache_dir))
+        self.quality_steering = bool(getattr(data_cfg, "metadata_conditioning", False))
         self.video_size = list(data_cfg.video_size)
         self.concat_multi_camera = str(data_cfg.concat_multi_camera)
         self.resize_transform = ResizeSmallestSideAspectPreserving(
@@ -297,6 +298,11 @@ class DirectEpisodeReader:
     def _task_prompt(self, step: int) -> str:
         task_index = int(self.df.iloc[min(step, len(self.df) - 1)]["task_index"])
         task = self.tasks[task_index]
+        if self.quality_steering:
+            return METADATA_PROMPT.format(
+                phase=task, task=task,
+                outcome="success", stability=2, efficiency=2,
+            )
         return DEFAULT_PROMPT.format(task=task)
 
     def _decode_camera_window(self, camera_key: str, frame_indices: np.ndarray) -> torch.Tensor:

@@ -1,5 +1,7 @@
 import hashlib
+import json
 import os
+from pathlib import Path
 from typing import Optional
 import time
 import numpy as np
@@ -22,6 +24,12 @@ logger = get_logger(__name__)
 
 DEFAULT_PROMPT = "A video recorded from a robot's point of view executing the following instruction: {task}"
 
+METADATA_PROMPT = (
+    "Surgical phase: {phase}. "
+    "Outcome: {outcome}. Stability: {stability}/2. Efficiency: {efficiency}/2. "
+    "A video recorded from a robot's point of view executing the following instruction: {task}"
+)
+
 class RobotVideoDataset(torch.utils.data.Dataset):
     def __init__(
         self,
@@ -43,6 +51,8 @@ class RobotVideoDataset(torch.utils.data.Dataset):
         concat_multi_camera: str = "horizontal", # "horizontal", "vertical", "robotwin", or None
         override_instruction: Optional[str] = None, # whether to hardcode a specific instruction for all samples, for debugging
         episode_ids: Optional[list] = None,
+        metadata_conditioning: bool = False,
+        metadata_dropout_prob: float = 0.3,
     ):
         self.lerobot_dataset = BaseLerobotDataset(
             dataset_dirs=dataset_dirs,
@@ -74,6 +84,20 @@ class RobotVideoDataset(torch.utils.data.Dataset):
         self.max_padding_retry = max_padding_retry
         self.concat_multi_camera = concat_multi_camera
         self.override_instruction = override_instruction
+        self.is_training_set = is_training_set
+
+        # Episode metadata for quality-steerable conditioning (Pi0.7-style)
+        self.metadata_conditioning = metadata_conditioning
+        self.metadata_dropout_prob = metadata_dropout_prob
+        self._episode_metadata = {}
+        if self.metadata_conditioning:
+            meta_path = Path(dataset_dirs[0]) / "meta" / "episode_metadata.json"
+            if meta_path.exists():
+                with open(meta_path) as f:
+                    self._episode_metadata = json.load(f)
+                logger.info("Loaded episode metadata for %d episodes.", len(self._episode_metadata))
+            else:
+                logger.warning("metadata_conditioning=true but %s not found.", meta_path)
 
         self.resize_transform = ResizeSmallestSideAspectPreserving(
             args={"img_w": self.video_size[1], "img_h": self.video_size[0]},
@@ -211,11 +235,37 @@ class RobotVideoDataset(torch.utils.data.Dataset):
             )
 
         task = sample["instruction"]
-        
+
         # FIXME
         if self.override_instruction is not None:
             task = self.override_instruction
-        instruction = DEFAULT_PROMPT.format(task=task)
+
+        # Metadata-enriched prompt with dropout (Pi0.7-style steerable conditioning)
+        use_metadata = (
+            self.metadata_conditioning
+            and self._episode_metadata
+            and self.is_training_set
+            and np.random.rand() > self.metadata_dropout_prob
+        )
+        if use_metadata:
+            ep_idx = sample.get("episode_index")
+            if ep_idx is not None:
+                ep_key = str(int(ep_idx))
+                meta = self._episode_metadata.get(ep_key)
+                if meta is not None:
+                    instruction = METADATA_PROMPT.format(
+                        phase=task,
+                        task=task,
+                        outcome=meta["outcome"],
+                        stability=meta["stability"],
+                        efficiency=meta["efficiency"],
+                    )
+                else:
+                    instruction = DEFAULT_PROMPT.format(task=task)
+            else:
+                instruction = DEFAULT_PROMPT.format(task=task)
+        else:
+            instruction = DEFAULT_PROMPT.format(task=task)
 
         context, context_mask = self._get_cached_text_context(instruction)
         # NOTE: to keep consistent with wan2.2's behavior

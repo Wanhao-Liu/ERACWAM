@@ -57,8 +57,11 @@ train:
         size: [224, 224]
   text_embedding_cache_dir: ./data/text_embeds_cache/ercp
   context_len: 128
+  metadata_conditioning: true
+  metadata_dropout_prob: 0.3
 
 val:
+
   _target_: fastwam.datasets.lerobot.robot_video_dataset.RobotVideoDataset
   dataset_dirs:
     - ./data/ercp_300ep_rpm_v1
@@ -117,3 +120,4 @@ val:
         size: [224, 224]
   text_embedding_cache_dir: ./data/text_embeds_cache/ercp
   context_len: 128
+  metadata_conditioning: false

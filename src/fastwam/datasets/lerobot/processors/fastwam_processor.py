@@ -277,8 +277,12 @@ class FastWAMProcessor(BaseProcessor):
 
         sample["idx"] = data["idx"]
 
+        # Pass through episode_index for metadata conditioning
+        if "episode_index" in data:
+            sample["episode_index"] = data["episode_index"]
+
         # sample = self.tokenizer(sample)
-        
+
         return sample
 
     def postprocess(self, data: Dict[str, Any]) -> Dict[str, Any]:

@@ -6,7 +6,7 @@ set -euo pipefail
 # ============================================================
 
 # --- Checkpoint ---
-CHECKPOINT="/mnt/afs/250010147/wanhao/FastWAM/runs/ercp_idm_2cam224_1e-4_lora_qq_overfit_rpm/2026-05-24_13-25-26/checkpoints/weights/step_002000_lora.pt"
+CHECKPOINT="/mnt/afs/250010147/wanhao/FastWAM/runs/ercp_idm_2cam224_1e-4_lora_qq_overfit_rpm/2026-05-24_16-38-09/checkpoints/weights/step_002000_lora.pt"
 STATS=""
 # --- Task config (hydra override) ---
 TASK="ercp_idm_2cam224_1e-4_lora_qq_overfit_rpm"
@@ -30,6 +30,7 @@ USE_ATC=""
 OUTPUT_DIR=""
 # "true" for SO(2) checkpoints, "false" for baseline checkpoints, empty to use config default.
 ROTATION_ALIGNMENT="false"
+QUALITY_STEERING="true"
 
 # ============================================================
 #  Launch logic
@@ -57,6 +58,7 @@ CMD=(
 [[ -n "$USE_ATC" ]]     && CMD+=($USE_ATC)
 [[ -n "$OUTPUT_DIR" ]]  && CMD+=(--output-dir "$OUTPUT_DIR")
 [[ -n "$ROTATION_ALIGNMENT" ]] && CMD+=("model.rotation_alignment.enabled=${ROTATION_ALIGNMENT}")
+[[ -n "$QUALITY_STEERING" ]] && CMD+=("data.train.metadata_conditioning=${QUALITY_STEERING}" "data.val.metadata_conditioning=${QUALITY_STEERING}")
 
 echo ">>> ${CMD[*]}"
 exec "${CMD[@]}"
