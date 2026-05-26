@@ -6,17 +6,17 @@ set -euo pipefail
 # ============================================================
 
 # --- Checkpoint ---
-CHECKPOINT="/mnt/afs/250010147/wanhao/FastWAM/runs/ercp_idm_2cam224_1e-4_lora_qq_overfit_rpm/2026-05-25_08-03-44/checkpoints/weights/step_002000_lora.pt"
+CHECKPOINT="/mnt/afs/250010147/wanhao/FastWAM/runs/ercp_idm_2cam224_1e-4_lora_qq_rpm/2026-05-25_15-51-42/checkpoints/weights/step_025000_lora.pt"
 STATS=""
 # --- Task config (hydra override) ---
-TASK="ercp_idm_2cam224_1e-4_lora_qq_overfit_rpm"
+TASK="ercp_idm_2cam224_1e-4_lora_qq_rpm"
 
 # --- Episodes to evaluate ---
-EPISODE_IDS=(0)
+EPISODE_IDS=(14)
 
 # --- Inference settings ---
 EXECUTION_HORIZON=8
-NUM_INFERENCE_STEPS=10
+NUM_INFERENCE_STEPS=25
 MAX_STEPS=""
 
 # --- Device ---
@@ -31,6 +31,8 @@ OUTPUT_DIR=""
 # "true" for SO(2) checkpoints, "false" for baseline checkpoints, empty to use config default.
 ROTATION_ALIGNMENT="false"
 QUALITY_STEERING="true"
+# Set to "--teacher-forcing" to use GT video (skip Stage 1, isolate Action DiT)
+TEACHER_FORCING="--teacher-forcing"
 
 # ============================================================
 #  Launch logic
@@ -59,6 +61,7 @@ CMD=(
 [[ -n "$OUTPUT_DIR" ]]  && CMD+=(--output-dir "$OUTPUT_DIR")
 [[ -n "$ROTATION_ALIGNMENT" ]] && CMD+=("model.rotation_alignment.enabled=${ROTATION_ALIGNMENT}")
 [[ -n "$QUALITY_STEERING" ]] && CMD+=("data.train.metadata_conditioning=${QUALITY_STEERING}" "data.val.metadata_conditioning=${QUALITY_STEERING}")
+[[ -n "$TEACHER_FORCING" ]] && CMD+=($TEACHER_FORCING)
 
 echo ">>> ${CMD[*]}"
 exec "${CMD[@]}"

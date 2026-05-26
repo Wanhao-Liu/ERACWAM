@@ -1,0 +1,81 @@
+# @package _global_
+# Ablation baseline: high-capacity symmetric LoRA + FFN, NO factored tokenization, NO metadata conditioning.
+
+defaults:
+  - override /data: ercp_2cam_rpm
+  - override /model: fastwam_idm_baseline
+  - _self_
+
+# dataloading
+batch_size: 16
+num_workers: 3
+
+data:
+  train:
+    pretrained_norm_stats: null
+    metadata_conditioning: false
+    metadata_dropout_prob: 0.0
+  val:
+    pretrained_norm_stats: null
+    metadata_conditioning: false
+
+model:
+  mot_checkpoint_mixed_attn: true
+  skip_dit_load_from_pretrain: false
+
+action_loss_weighting:
+  enabled: false
+  mode: motion_magnitude
+  motion_weight_min: 0.1
+  detach_weight: true
+  normalize_per_sample: true
+
+lora:
+  enabled: true
+  experts:
+    video:
+      enabled: true
+      rank: 128
+      alpha: 128
+      dropout: 0.05
+      target_modules:
+        - self_attn.q
+        - self_attn.k
+        - self_attn.v
+        - self_attn.o
+        - cross_attn.q
+        - cross_attn.k
+        - cross_attn.v
+        - cross_attn.o
+        - ffn.0
+        - ffn.2
+    action:
+      enabled: true
+      rank: 128
+      alpha: 128
+      dropout: 0.05
+      target_modules:
+        - self_attn.q
+        - self_attn.k
+        - self_attn.v
+        - self_attn.o
+        - cross_attn.q
+        - cross_attn.k
+        - cross_attn.v
+        - cross_attn.o
+        - ffn.0
+        - ffn.2
+
+# scheduler
+lr_scheduler_type: "cosine"
+learning_rate: 1e-4
+num_epochs: 1
+max_steps: 20000
+log_every: 10
+save_every: 5000
+eval_every: 1000
+
+# training
+gradient_accumulation_steps: 1
+weight_decay: 0.0
+resume: null

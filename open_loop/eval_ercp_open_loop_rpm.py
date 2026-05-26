@@ -78,6 +78,8 @@ def parse_args() -> tuple[argparse.Namespace, list[str]]:
     parser.add_argument("--rand-device", default="cpu", help="Device for random latent generation.")
     parser.add_argument("--seed", type=int, default=42, help="Base random seed.")
     parser.add_argument("--tiled", action="store_true", help="Use tiled VAE.")
+    parser.add_argument("--teacher-forcing", action="store_true",
+                        help="Use GT video latents (skip Stage 1) to isolate Action DiT performance.")
     parser.add_argument("--use-atc", action="store_true", help="Enable causal mean action chunk aggregation.")
     parser.add_argument("--output-dir", default=None, help="Output directory.")
     args, hydra_overrides = parser.parse_known_args()
@@ -454,6 +456,138 @@ def infer_action_chunk(
     return out["action"].detach().cpu().float(), elapsed_ms
 
 
+@torch.no_grad()
+def infer_action_teacher_forced(
+    model: Any,
+    sample: dict[str, Any],
+    action_horizon: int,
+    num_inference_steps: int,
+    seed: int,
+) -> tuple[torch.Tensor, float]:
+    """Teacher-forced inference: encode GT video → run only Stage 2 action denoising.
+
+    Bypasses Stage 1 video generation entirely, using ground-truth video latents
+    as conditioning. This isolates the Action DiT's performance.
+    """
+    device = model.device
+    dtype = model.torch_dtype
+
+    video = sample["video"]  # [C, T, H, W]
+    video_for_vae = video.unsqueeze(0).to(device=device, dtype=dtype)
+    gt_latents = model._encode_video_latents(video_for_vae)
+
+    # Context
+    context = sample.get("context")
+    context_mask = sample.get("context_mask")
+    if context is not None:
+        if context.ndim == 2:
+            context = context.unsqueeze(0)
+        context = context.to(device=device, dtype=dtype)
+    if context_mask is not None:
+        if context_mask.ndim == 1:
+            context_mask = context_mask.unsqueeze(0)
+        context_mask = context_mask.to(device=device, dtype=torch.bool)
+
+    proprio = sample.get("proprio")
+    if proprio is not None:
+        if proprio.ndim == 2:
+            proprio_val = proprio[0:1].to(device=device, dtype=dtype)
+        elif proprio.ndim == 1:
+            proprio_val = proprio.unsqueeze(0).to(device=device, dtype=dtype)
+        else:
+            proprio_val = proprio.to(device=device, dtype=dtype)
+        if hasattr(model, '_append_proprio_to_context') and model.proprio_dim is not None:
+            context, context_mask = model._append_proprio_to_context(
+                context=context, context_mask=context_mask, proprio=proprio_val
+            )
+
+    # Random action latents
+    generator = torch.Generator(device="cpu").manual_seed(seed)
+    latents_action = torch.randn(
+        (1, action_horizon, model.action_expert.action_dim),
+        generator=generator, device="cpu", dtype=torch.float32,
+    ).to(device=device, dtype=dtype)
+
+    # Stage 2: video_pre_cond from GT latents (timestep=0 → clean)
+    timestep_video_cond = torch.zeros((1,), dtype=dtype, device=device)
+    fuse_flag = bool(getattr(model.video_expert, "fuse_vae_embedding_in_latents", False))
+
+    if torch.cuda.is_available() and str(device).startswith("cuda"):
+        torch.cuda.synchronize(device)
+    start = time.perf_counter()
+
+    video_pre_cond = model.video_expert.pre_dit(
+        x=gt_latents,
+        timestep=timestep_video_cond,
+        context=context,
+        context_mask=context_mask,
+        action=None,
+        fuse_vae_embedding_in_latents=fuse_flag,
+    )
+
+    video_seq_len = int(video_pre_cond["tokens"].shape[1])
+    if hasattr(model.action_expert, 'factored_action') and model.action_expert.factored_action:
+        action_seq_len_for_mask = action_horizon * model.action_expert.num_actuators
+    else:
+        action_seq_len_for_mask = action_horizon
+
+    attention_mask = model._build_mot_attention_mask(
+        video_seq_len=video_seq_len,
+        action_seq_len=action_seq_len_for_mask,
+        video_tokens_per_frame=int(video_pre_cond["meta"]["tokens_per_frame"]),
+        device=video_pre_cond["tokens"].device,
+    )
+
+    video_kv_cache = model.mot.prefill_video_cache(
+        video_tokens=video_pre_cond["tokens"],
+        video_freqs=video_pre_cond["freqs"],
+        video_t_mod=video_pre_cond["t_mod"],
+        video_context_payload={
+            "context": video_pre_cond["context"],
+            "mask": video_pre_cond["context_mask"],
+        },
+        video_attention_mask=attention_mask[:video_seq_len, :video_seq_len],
+    )
+
+    # SO(2) rotation
+    _infer_theta_sin, _infer_theta_cos = None, None
+    if model.rotation_adapter is not None:
+        _infer_theta_sin, _infer_theta_cos = model.rotation_adapter.predict_angle(
+            video_pre_cond["tokens"]
+        )
+
+    # Action denoising loop (Stage 2 only)
+    infer_timesteps, infer_deltas = model.infer_action_scheduler.build_inference_schedule(
+        num_inference_steps=num_inference_steps,
+        device=device,
+        dtype=latents_action.dtype,
+    )
+    for step_t, step_delta in zip(infer_timesteps, infer_deltas):
+        timestep_action = step_t.unsqueeze(0).to(dtype=latents_action.dtype, device=device)
+        pred_action = model._predict_action_noise_with_cache(
+            latents_action=latents_action,
+            timestep_action=timestep_action,
+            context=context,
+            context_mask=context_mask,
+            video_kv_cache=video_kv_cache,
+            attention_mask=attention_mask,
+            video_seq_len=video_seq_len,
+        )
+        latents_action = model.infer_action_scheduler.step(pred_action, step_delta, latents_action)
+
+    # SO(2) inverse rotation
+    if model.rotation_adapter is not None:
+        latents_action = model.rotation_adapter.rotate_action(
+            latents_action, _infer_theta_sin, _infer_theta_cos, inverse=True
+        )
+
+    if torch.cuda.is_available() and str(device).startswith("cuda"):
+        torch.cuda.synchronize(device)
+    elapsed_ms = (time.perf_counter() - start) * 1000.0
+
+    return latents_action[0].detach().cpu().float(), elapsed_ms
+
+
 # ---------------------------------------------------------------------------
 # Plotting
 # ---------------------------------------------------------------------------
@@ -598,6 +732,12 @@ def evaluate_single_episode(
             seed=args.seed + chunk_idx,
             rand_device=args.rand_device,
             tiled=bool(args.tiled),
+        ) if not args.teacher_forcing else infer_action_teacher_forced(
+            model=model,
+            sample=sample,
+            action_horizon=action_horizon,
+            num_inference_steps=args.num_inference_steps,
+            seed=args.seed + chunk_idx,
         )
         pred_action_raw = denormalize_action(
             processor=processor,
@@ -749,7 +889,8 @@ def main() -> None:
     misc.register_work_dir(first_output_dir)
 
     total = len(episode_ids)
-    print(f"=== Open-loop RPM eval: {total} episode(s), checkpoint={checkpoint_path.name} ===", flush=True)
+    mode_str = " [TEACHER-FORCING: GT video]" if args.teacher_forcing else ""
+    print(f"=== Open-loop RPM eval: {total} episode(s), checkpoint={checkpoint_path.name}{mode_str} ===", flush=True)
 
     print("[1/3] Loading Hydra config ...", flush=True)
     t0 = time.perf_counter()

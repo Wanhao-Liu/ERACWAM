@@ -20,7 +20,7 @@ model:
   skip_dit_load_from_pretrain: false
 
 action_loss_weighting:
-  enabled: true
+  enabled: false
   mode: motion_magnitude
   motion_weight_min: 0.1
   detach_weight: true
@@ -31,8 +31,8 @@ lora:
   experts:
     video:
       enabled: true
-      rank: 16
-      alpha: 16
+      rank: 128
+      alpha: 128
       dropout: 0.05
       target_modules:
         - self_attn.q
@@ -43,10 +43,12 @@ lora:
         - cross_attn.k
         - cross_attn.v
         - cross_attn.o
+        - ffn.0
+        - ffn.2
     action:
       enabled: true
-      rank: 64
-      alpha: 64
+      rank: 128
+      alpha: 128
       dropout: 0.05
       target_modules:
         - self_attn.q
@@ -64,10 +66,10 @@ lora:
 lr_scheduler_type: "cosine"
 learning_rate: 1e-4
 num_epochs: 1
-max_steps: 30000
+max_steps: 25000
 log_every: 10
-save_every: 2000
-eval_every: 500
+save_every: 5000
+eval_every: 1000
 
 # training
 gradient_accumulation_steps: 1

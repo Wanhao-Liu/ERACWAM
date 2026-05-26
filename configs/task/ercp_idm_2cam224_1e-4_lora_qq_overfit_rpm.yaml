@@ -32,8 +32,8 @@ lora:
   experts:
     video:
       enabled: true
-      rank: 16
-      alpha: 16
+      rank: 128
+      alpha: 128
       dropout: 0.0
       target_modules:
         - self_attn.q
@@ -44,6 +44,8 @@ lora:
         - cross_attn.k
         - cross_attn.v
         - cross_attn.o
+        - ffn.0
+        - ffn.2
     action:
       enabled: true
       rank: 64
