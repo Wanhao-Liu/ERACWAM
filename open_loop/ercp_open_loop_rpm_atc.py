@@ -74,6 +74,7 @@ def default_output_dir(
     execution_horizon: int,
     num_inference_steps: int,
     use_atc: bool,
+    teacher_forcing: bool = False,
 ) -> Path:
     repo_root = Path(__file__).resolve().parents[1]
     if len(checkpoint.parents) >= 4:
@@ -81,6 +82,8 @@ def default_output_dir(
     else:
         run_name = checkpoint.stem
     suffix = "_atc-mean" if use_atc else ""
+    if teacher_forcing:
+        suffix += "_tf"
     return (
         repo_root
         / "open_loop"

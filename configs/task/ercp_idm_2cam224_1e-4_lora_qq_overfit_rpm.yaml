@@ -19,6 +19,9 @@ data:
 model:
   mot_checkpoint_mixed_attn: true
   skip_dit_load_from_pretrain: false
+  action_scheduler:
+    train_shift: 1.0
+    infer_shift: 1.0
 
 action_loss_weighting:
   enabled: false
@@ -48,8 +51,8 @@ lora:
         - ffn.2
     action:
       enabled: true
-      rank: 64
-      alpha: 64
+      rank: 128
+      alpha: 128
       dropout: 0.0
       target_modules:
         - self_attn.q

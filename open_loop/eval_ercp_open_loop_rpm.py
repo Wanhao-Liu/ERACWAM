@@ -705,6 +705,7 @@ def evaluate_single_episode(
         execution_horizon=args.execution_horizon,
         num_inference_steps=args.num_inference_steps,
         use_atc=bool(args.use_atc),
+        teacher_forcing=bool(args.teacher_forcing),
     )
     output_dir.mkdir(parents=True, exist_ok=True)
 
@@ -883,6 +884,7 @@ def main() -> None:
         execution_horizon=args.execution_horizon,
         num_inference_steps=args.num_inference_steps,
         use_atc=bool(args.use_atc),
+        teacher_forcing=bool(args.teacher_forcing),
     )
     first_output_dir.mkdir(parents=True, exist_ok=True)
     configure_cache_dirs(first_output_dir)

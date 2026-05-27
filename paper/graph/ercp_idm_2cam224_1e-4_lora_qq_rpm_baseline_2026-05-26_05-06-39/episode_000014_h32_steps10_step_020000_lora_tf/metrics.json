@@ -1,0 +1,28 @@
+{
+  "checkpoint": "/mnt/afs/250010147/wanhao/FastWAM/runs/ercp_idm_2cam224_1e-4_lora_qq_rpm_baseline/2026-05-26_05-06-39/checkpoints/weights/step_020000_lora.pt",
+  "stats": "/mnt/afs/250010147/wanhao/FastWAM/runs/ercp_idm_2cam224_1e-4_lora_qq_rpm_baseline/2026-05-26_05-06-39/dataset_stats.json",
+  "episode_id": 14,
+  "evaluated_steps": 3919,
+  "execution_horizon": 32,
+  "num_inference_steps": 10,
+  "num_chunks": 123,
+  "action_horizon": 32,
+  "atc_enabled": false,
+  "action_l1": 28.856197357177734,
+  "action_l2": 2669.8095703125,
+  "direction_accuracy": 0.450455048056477,
+  "still_false_positive_rate": 0.2749922783897869,
+  "motion_amplitude_ratio": 0.7015392184257507,
+  "per_dim_direction_accuracy": {
+    "m2_target_rpm": 0.7139576422556775,
+    "m3_target_rpm": 0.29624904312324574,
+    "m4_target_rpm": 0.34115845879050777
+  },
+  "per_dim_action_l1": {
+    "m2_target_rpm": 17.35782814025879,
+    "m3_target_rpm": 34.695953369140625,
+    "m4_target_rpm": 34.51481246948242
+  },
+  "mean_infer_ms": 516.372949191619,
+  "median_infer_ms": 520.3171409666538
+}
