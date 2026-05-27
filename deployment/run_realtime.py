@@ -19,9 +19,9 @@ import re
 import sys
 import threading
 import time
+from dataclasses import dataclass
 from pathlib import Path
 
-import cv2
 import numpy as np
 import torch
 
@@ -41,14 +41,6 @@ if str(OPEN_LOOP) not in sys.path:
 CROP_MOTHER = (667, 113, 1834, 958)  # x1, y1, x2, y2
 CROP_CHILD = (256, 1, 1672, 1072)
 
-# Action denormalization (q01/q99 from dataset_stats)
-ACTION_Q01 = np.array([-550.0, -2000.0, -700.0], dtype=np.float32)
-ACTION_Q99 = np.array([536.0, 2000.0, 2000.0], dtype=np.float32)
-
-# State normalization (proprio)
-STATE_Q01 = np.array([-126.26, -601.63, -793.38, -572.0, -1974.0, -666.3], dtype=np.float32)
-STATE_Q99 = np.array([1557.84, 601.84, 749.35, 571.33, 2031.6, 2001.44], dtype=np.float32)
-
 # Safety
 RPM_DEADZONE = 50.0
 MAX_RPM = np.array([550, 2000, 2000], dtype=np.float32)
@@ -57,6 +49,112 @@ MAX_RPM = np.array([550, 2000, 2000], dtype=np.float32)
 IMG_SIZE = 224
 NUM_VIDEO_FRAMES = 33  # 1 input + 32 future
 ACTION_HORIZON = 32
+TASK_FACTORED = "ercp_idm_2cam224_1e-4_lora_qq_rpm"
+TASK_BASELINE = "ercp_idm_2cam224_1e-4_lora_qq_rpm_baseline"
+SERIAL_WARNING_INTERVAL_S = 1.0
+
+
+def _cv2():
+    import cv2
+
+    return cv2
+
+
+def _stats_path_for_checkpoint(checkpoint_path: str | Path) -> Path:
+    checkpoint = Path(checkpoint_path)
+    if len(checkpoint.parents) < 3:
+        raise FileNotFoundError(f"dataset_stats.json not found next to checkpoint run: {checkpoint}")
+    stats_path = checkpoint.parents[2] / "dataset_stats.json"
+    if not stats_path.is_file():
+        raise FileNotFoundError(f"dataset_stats.json not found next to checkpoint run: {stats_path}")
+    return stats_path
+
+
+def validate_task_matches_checkpoint(checkpoint_path: str | Path, task: str) -> None:
+    checkpoint = Path(checkpoint_path)
+    parts = set(checkpoint.parts)
+    expected = None
+    if TASK_BASELINE in parts:
+        expected = TASK_BASELINE
+    elif TASK_FACTORED in parts:
+        expected = TASK_FACTORED
+    elif checkpoint.is_file():
+        payload = torch.load(str(checkpoint), map_location="cpu", weights_only=False)
+        metadata = payload.get("metadata") if isinstance(payload, dict) else None
+        if isinstance(metadata, dict):
+            expected = metadata.get("task")
+    if expected is not None and task != expected:
+        raise ValueError(
+            f"checkpoint/task mismatch: checkpoint appears to be for `{expected}`, "
+            f"but --task is `{task}`."
+        )
+
+
+def validate_execute_steps(execute_steps: int) -> int:
+    execute_steps = int(execute_steps)
+    if execute_steps < 1 or execute_steps > ACTION_HORIZON:
+        raise ValueError(f"`execute_steps` must be in [1, {ACTION_HORIZON}], got {execute_steps}")
+    return execute_steps
+
+
+def should_log_serial_warning(last_warning_time: float, now: float) -> bool:
+    return now - last_warning_time >= SERIAL_WARNING_INTERVAL_S
+
+
+@dataclass(frozen=True)
+class DeploymentNormalizer:
+    action_q01: np.ndarray
+    action_q99: np.ndarray
+    state_min: np.ndarray
+    state_max: np.ndarray
+
+    @classmethod
+    def from_stats(cls, stats: dict) -> "DeploymentNormalizer":
+        action_stats = stats["action"]["default"]
+        state_stats = stats["state"]["default"]
+        return cls(
+            action_q01=np.asarray(action_stats["global_q01"], dtype=np.float32),
+            action_q99=np.asarray(action_stats["global_q99"], dtype=np.float32),
+            state_min=np.asarray(state_stats["global_min"], dtype=np.float32),
+            state_max=np.asarray(state_stats["global_max"], dtype=np.float32),
+        )
+
+    @classmethod
+    def from_json(cls, path: str | Path) -> "DeploymentNormalizer":
+        with open(path, "r", encoding="utf-8") as f:
+            return cls.from_stats(json.load(f))
+
+    def normalize_state(self, state_raw: np.ndarray) -> np.ndarray:
+        state_raw = np.asarray(state_raw, dtype=np.float32)
+        return (state_raw - self.state_min) / (self.state_max - self.state_min) * 2.0 - 1.0
+
+    def denormalize_action(self, action_norm: np.ndarray) -> np.ndarray:
+        action_norm = np.asarray(action_norm, dtype=np.float32)
+        raw = (action_norm + 1.0) / 2.0 * (self.action_q99 - self.action_q01) + self.action_q01
+        raw[np.abs(raw) < RPM_DEADZONE] = 0.0
+        raw = np.clip(raw, -MAX_RPM, MAX_RPM)
+        return raw.astype(np.int32)
+
+
+def load_deployment_normalizer(checkpoint_path: str | Path) -> DeploymentNormalizer:
+    try:
+        return DeploymentNormalizer.from_json(_stats_path_for_checkpoint(checkpoint_path))
+    except FileNotFoundError:
+        payload = torch.load(str(checkpoint_path), map_location="cpu", weights_only=False)
+        if "dataset_stats" not in payload:
+            raise FileNotFoundError(
+                "dataset_stats not found next to checkpoint run and not embedded in checkpoint payload."
+            )
+        return DeploymentNormalizer.from_stats(payload["dataset_stats"])
+
+
+def load_cached_text_context(cache_file: str | Path, device: str):
+    cached = torch.load(str(cache_file), map_location=device, weights_only=True)
+    context = cached["context"]
+    context_mask = cached["mask"].bool()
+    context[~context_mask] = 0.0
+    context_mask = torch.ones_like(context_mask)
+    return context, context_mask
 
 
 # ---------------------------------------------------------------------------
@@ -79,7 +177,7 @@ def load_model(checkpoint_path: str, task: str, device: str):
 def load_text_context(checkpoint_path: str, task: str, device: str):
     """Load pre-cached text embedding for the task prompt."""
     import hashlib
-    from eval_ercp_open_loop_rpm import data_config_node, infer_stats_path
+    from eval_ercp_open_loop_rpm import data_config_node
 
     from hydra import compose, initialize_config_dir
     config_path = str(REPO_ROOT / "configs")
@@ -87,7 +185,6 @@ def load_text_context(checkpoint_path: str, task: str, device: str):
         cfg = compose(config_name="train", overrides=[f"task={task}"])
 
     data_cfg = data_config_node(cfg)
-    stats_path = infer_stats_path(Path(checkpoint_path), explicit_stats=None)
     dataset_dir = Path(data_cfg.dataset_dirs[0])
 
     # Read tasks
@@ -104,13 +201,12 @@ def load_text_context(checkpoint_path: str, task: str, device: str):
     cache_file = cache_dir / f"{prompt_hash}.t5_len128.wan22ti2v5b.pt"
 
     if not cache_file.exists():
-        print(f"[WARN] Text embedding cache not found: {cache_file}")
-        return None, None
+        raise FileNotFoundError(
+            f"Text embedding cache not found: {cache_file}. "
+            "Run scripts/precompute_text_embeds.py for this task first."
+        )
 
-    cached = torch.load(str(cache_file), map_location=device, weights_only=True)
-    context = cached["context"]  # [seq_len, dim]
-    context_mask = cached["context_mask"]  # [seq_len]
-    return context, context_mask
+    return load_cached_text_context(cache_file, device=device)
 
 
 # ---------------------------------------------------------------------------
@@ -119,6 +215,7 @@ def load_text_context(checkpoint_path: str, task: str, device: str):
 
 def crop_and_resize(frame: np.ndarray, crop_box: tuple) -> np.ndarray:
     """Crop ROI from 1920x1080 frame and resize to 224x224."""
+    cv2 = _cv2()
     x1, y1, x2, y2 = crop_box
     cropped = frame[y1:y2, x1:x2]
     resized = cv2.resize(cropped, (IMG_SIZE, IMG_SIZE), interpolation=cv2.INTER_LINEAR)
@@ -127,31 +224,21 @@ def crop_and_resize(frame: np.ndarray, crop_box: tuple) -> np.ndarray:
 
 def frame_to_tensor(frame_bgr: np.ndarray, device: str, dtype: torch.dtype) -> torch.Tensor:
     """Convert BGR uint8 [H,W,3] to normalized tensor [3,H,W] in [-1,1]."""
+    cv2 = _cv2()
     rgb = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2RGB)
     t = torch.from_numpy(rgb).permute(2, 0, 1).float() / 127.5 - 1.0
     return t.to(device=device, dtype=dtype)
 
 
-# ---------------------------------------------------------------------------
-# Action denormalization
-# ---------------------------------------------------------------------------
-
-def denormalize_action(action_norm: np.ndarray) -> np.ndarray:
-    """Convert normalized [-1,1] action to raw RPM.
-
-    Formula: raw = (norm + 1) / 2 * (q99 - q01) + q01
-    """
-    raw = (action_norm + 1.0) / 2.0 * (ACTION_Q99 - ACTION_Q01) + ACTION_Q01
-    # Deadzone
-    raw[np.abs(raw) < RPM_DEADZONE] = 0.0
-    # Clip
-    raw = np.clip(raw, -MAX_RPM, MAX_RPM)
-    return raw.astype(np.int32)
-
-
-def normalize_state(state_raw: np.ndarray) -> np.ndarray:
-    """Normalize raw state [6] to [-1,1] using q01/q99."""
-    return (state_raw - STATE_Q01) / (STATE_Q99 - STATE_Q01) * 2.0 - 1.0
+def prepare_dual_camera_input(
+    mother_bgr: np.ndarray,
+    child_bgr: np.ndarray,
+    device: str,
+    dtype: torch.dtype,
+) -> torch.Tensor:
+    mother = frame_to_tensor(mother_bgr, device=device, dtype=dtype)
+    child = frame_to_tensor(child_bgr, device=device, dtype=dtype)
+    return torch.cat([mother, child], dim=-1)
 
 
 # ---------------------------------------------------------------------------
@@ -207,6 +294,7 @@ class SerialMotorController:
     def _read_loop(self):
         pattern = re.compile(r"angle" + r",\s*(-?\d+)" * 8 + r",rpm" + r",\s*(-?\d+)" * 8)
         buf = ""
+        last_warning_time = 0.0
         while self._running:
             try:
                 if self.ser.in_waiting:
@@ -221,8 +309,11 @@ class SerialMotorController:
                                 for i in range(8):
                                     self.motor_ticks[i] = int(m.group(i + 1))
                                     self.motor_rpms[i] = int(m.group(i + 9))
-            except Exception:
-                pass
+            except Exception as e:
+                now = time.perf_counter()
+                if should_log_serial_warning(last_warning_time, now):
+                    print(f"[Serial][RX] warning: {e}")
+                    last_warning_time = now
             time.sleep(0.005)
 
     def close(self):
@@ -272,6 +363,9 @@ def main():
     parser.add_argument("--dry_run", action="store_true",
                         help="No serial output, just print actions")
     args = parser.parse_args()
+    args.execute_steps = validate_execute_steps(args.execute_steps)
+    validate_task_matches_checkpoint(args.checkpoint, args.task)
+    normalizer = load_deployment_normalizer(args.checkpoint)
 
     # 1. Load model
     print("Loading model...")
@@ -283,6 +377,7 @@ def main():
     context, context_mask = load_text_context(args.checkpoint, args.task, args.device)
 
     # 3. Open cameras
+    cv2 = _cv2()
     print(f"Opening cameras {args.camera_ids}...")
     cap_mother = cv2.VideoCapture(args.camera_ids[0])
     cap_child = cv2.VideoCapture(args.camera_ids[1])
@@ -335,16 +430,19 @@ def main():
                 img_mother = crop_and_resize(frame_mother, CROP_MOTHER)
                 img_child = crop_and_resize(frame_child, CROP_CHILD)
 
-                # To tensor — use mother as input_image (primary view)
-                input_image = frame_to_tensor(img_mother, args.device, model_dtype)
+                # Match training input: two 224x224 camera views concatenated horizontally.
+                input_image = prepare_dual_camera_input(img_mother, img_child, args.device, model_dtype)
 
                 # Get state (proprio)
                 if motor is not None:
                     state_raw = motor.get_state()
                 else:
                     state_raw = np.zeros(6, dtype=np.float32)
-                state_norm = normalize_state(state_raw)
+                state_norm = normalizer.normalize_state(state_raw)
                 proprio = torch.from_numpy(state_norm).to(device=args.device, dtype=model_dtype)
+
+                if motor is not None:
+                    motor.stop()
 
                 # Inference
                 t0 = time.perf_counter()
@@ -355,7 +453,7 @@ def main():
                 infer_ms = (time.perf_counter() - t0) * 1000
 
                 # Denormalize
-                action_rpm = np.array([denormalize_action(a) for a in action_norm])
+                action_rpm = np.array([normalizer.denormalize_action(a) for a in action_norm])
 
                 # Take first execute_steps
                 action_buffer = action_rpm[:args.execute_steps]

@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -26,6 +27,41 @@ if str(SRC_ROOT) not in sys.path:
     sys.path.insert(0, str(SRC_ROOT))
 if str(OPEN_LOOP) not in sys.path:
     sys.path.insert(0, str(OPEN_LOOP))
+
+
+def infer_factored_action_from_task(task: str) -> bool:
+    return not str(task).endswith("_baseline")
+
+
+def infer_step_from_checkpoint_path(checkpoint_path: str | Path) -> int | None:
+    match = re.search(r"step[_-](\d+)", Path(checkpoint_path).stem)
+    if match is None:
+        return None
+    return int(match.group(1))
+
+
+def build_export_payload(
+    *,
+    model,
+    stats: dict,
+    checkpoint_path: str | Path,
+    task: str,
+    step: int | None,
+) -> dict:
+    payload = {
+        "mot": model.mot.state_dict(),
+        "dataset_stats": stats,
+        "metadata": {
+            "task": str(task),
+            "source_checkpoint": str(checkpoint_path),
+            "factored_action": infer_factored_action_from_task(task),
+            "step": step,
+        },
+    }
+    proprio_encoder = getattr(model, "proprio_encoder", None)
+    if proprio_encoder is not None:
+        payload["proprio_encoder"] = proprio_encoder.state_dict()
+    return payload
 
 
 def main():
@@ -47,23 +83,23 @@ def main():
     print("Building and merging model...")
     model = build_model(cfg, Path(args.checkpoint), args.device)
 
-    # Save merged MoT state dict
-    mot_sd = model.mot.state_dict()
-
-    # Also save dataset stats alongside
     run_dir = Path(args.checkpoint).parents[2]  # up from weights/ -> checkpoints/ -> run_dir/
     stats_path = run_dir / "dataset_stats.json"
-    stats = None
-    if stats_path.exists():
-        stats = json.loads(stats_path.read_text())
-        print(f"Including dataset_stats from {stats_path}")
+    if not stats_path.exists():
+        raise FileNotFoundError(f"dataset_stats.json not found next to checkpoint run: {stats_path}")
+    stats = json.loads(stats_path.read_text())
+    print(f"Including dataset_stats from {stats_path}")
 
     output_path = Path(args.output)
     output_path.parent.mkdir(parents=True, exist_ok=True)
 
-    payload = {"mot": mot_sd}
-    if stats is not None:
-        payload["dataset_stats"] = stats
+    payload = build_export_payload(
+        model=model,
+        stats=stats,
+        checkpoint_path=Path(args.checkpoint),
+        task=args.task,
+        step=infer_step_from_checkpoint_path(args.checkpoint),
+    )
 
     print(f"Saving merged model to {output_path} ...")
     torch.save(payload, str(output_path))

@@ -12,7 +12,7 @@ STATS=""
 TASK="ercp_idm_2cam224_1e-4_lora_qq_overfit_rpm"
 
 # --- Episodes to evaluate ---
-EPISODE_IDS=(0 14) 
+EPISODE_IDS=(0) 
 
 # --- Inference settings ---
 EXECUTION_HORIZON=8
@@ -32,7 +32,9 @@ OUTPUT_DIR=""
 ROTATION_ALIGNMENT="false"
 QUALITY_STEERING="true"
 # Set to "--teacher-forcing" to use GT video (skip Stage 1, isolate Action DiT)
-TEACHER_FORCING=""
+TEACHER_FORCING="--teacher-forcing"
+# Oracle anchor alpha: 0.0=baseline(pure noise), 0.3=AGRF validation, 1.0=upper bound
+ORACLE_ALPHA="0.0"
 
 # ============================================================
 #  Launch logic
@@ -62,6 +64,7 @@ CMD=(
 [[ -n "$ROTATION_ALIGNMENT" ]] && CMD+=("model.rotation_alignment.enabled=${ROTATION_ALIGNMENT}")
 [[ -n "$QUALITY_STEERING" ]] && CMD+=("data.train.metadata_conditioning=${QUALITY_STEERING}" "data.val.metadata_conditioning=${QUALITY_STEERING}")
 [[ -n "$TEACHER_FORCING" ]] && CMD+=($TEACHER_FORCING)
+[[ -n "$ORACLE_ALPHA" ]]    && CMD+=(--oracle-alpha "$ORACLE_ALPHA")
 
 echo ">>> ${CMD[*]}"
 exec "${CMD[@]}"
